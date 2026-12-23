@@ -160,83 +160,73 @@ export function createBiomeFloorPbr(biome: BiomeDef, anisotropy: number, size = 
       const u = x / size;
       const nLow = tileableFbm(u, v, 4, 4, seed);
       const nMid = tileableFbm(u, v, 8, 3, seed + 31);
-      const nFine = tileableFbm(u, v, 20, 3, seed + 99);
+      const nFine = tileableFbm(u, v, 16, 3, seed + 99);
+      const nMicro = tileableFbm(u, v, 24, 2, seed + 173);
 
-      // Subtle heavily-warped fracture seams (organic slate cracks, NOT stained-glass mosaic)
-      const wu = u + (nLow - 0.5) * 0.085 + (nMid - 0.5) * 0.03;
-      const wv = v + (tileableFbm(u, v, 4, 2, seed + 57) - 0.5) * 0.085 + (nMid - 0.5) * 0.03;
-      let d1 = 99;
-      let d2 = 99;
-      let cellTint = 1;
-      for (let i = 0; i < cellCount; i++) {
-        let dx = Math.abs(wu - cells[i].x);
-        let dy = Math.abs(wv - cells[i].y);
-        if (dx > 0.5) dx = 1 - dx;
-        if (dy > 0.5) dy = 1 - dy;
-        const d = Math.hypot(dx, dy);
-        if (d < d1) {
-          d2 = d1;
-          d1 = d;
-          cellTint = cells[i].tint;
-        } else if (d < d2) {
-          d2 = d;
+      let edge = 1;
+      if (biome.id === 'magma') {
+        const wu = u + (nLow - 0.5) * 0.085 + (nMid - 0.5) * 0.03;
+        const wv = v + (tileableFbm(u, v, 4, 2, seed + 57) - 0.5) * 0.085 + (nMid - 0.5) * 0.03;
+        let d1 = 99;
+        let d2 = 99;
+        for (let i = 0; i < cellCount; i++) {
+          let dx = Math.abs(wu - cells[i].x);
+          let dy = Math.abs(wv - cells[i].y);
+          if (dx > 0.5) dx = 1 - dx;
+          if (dy > 0.5) dy = 1 - dy;
+          const d = Math.hypot(dx, dy);
+          if (d < d1) {
+            d2 = d1;
+            d1 = d;
+          } else if (d < d2) {
+            d2 = d;
+          }
         }
+        edge = d2 - d1;
       }
-      const edge = d2 - d1;
-      const crack = Math.min(1, edge / 0.022);
-      const bevel = Math.min(1, edge / 0.06);
 
-      // Gritty multi-octave basalt rock relief
-      const h = (0.28 + nLow * 0.28 + nMid * 0.24 + nFine * 0.2) * (0.68 + bevel * 0.32);
+      const soilPatch = Math.max(0, Math.min(1, (nLow - 0.36) * 1.9));
+      const grit = (nFine - 0.5) * 0.22 + (nMid - 0.5) * 0.16 + (nMicro - 0.5) * 0.12;
+      const h = Math.max(0.05, Math.min(0.98, 0.45 + nLow * 0.18 + nMid * 0.16 + nFine * 0.13 + nMicro * 0.08));
       heights[y * size + x] = h;
 
-      // Grounded crevice AO without harsh black polygonal gridlines
-      const ao = 0.52 + crack * 0.48;
-      const mix = Math.min(1, Math.max(0, nLow * 0.9 + nMid * 0.35 - 0.12));
-      const speck = nFine > 0.66 ? (nFine - 0.66) * 2.1 : 0;
+      const mix = Math.min(1, Math.max(0, soilPatch * 0.68 + nMid * 0.36 - 0.06));
+      const speck = nFine > 0.64 ? (nFine - 0.64) * 1.65 : 0;
 
-      // Blend biome stone toward dark neutral subterranean basalt so flames & crystals pop realistically
-      const rockR = (baseRgb[0] * (1 - mix) + midRgb[0] * mix) * 0.58 + 30;
-      const rockG = (baseRgb[1] * (1 - mix) + midRgb[1] * mix) * 0.58 + 29;
-      const rockB = (baseRgb[2] * (1 - mix) + midRgb[2] * mix) * 0.58 + 33;
-      const darken = 0.72 + (nMid - 0.5) * 0.22;
-      let r = (rockR * cellTint + speckRgb[0] * speck * 0.28) * darken;
-      let g = (rockG * cellTint + speckRgb[1] * speck * 0.28) * darken;
-      let b = (rockB * cellTint + speckRgb[2] * speck * 0.28) * darken;
+      let r = baseRgb[0] * (1 - mix) + midRgb[0] * mix + grit * 26;
+      let g = baseRgb[1] * (1 - mix) + midRgb[1] * mix + grit * 24;
+      let b = baseRgb[2] * (1 - mix) + midRgb[2] * mix + grit * 18;
 
-      // Subtle glowing mineral veins inside deep cracks only where noise permits
-      if (biome.id === 'magma' && edge < 0.011 && nLow > 0.42) {
-        const glow = (1 - edge / 0.011) * (0.72 + nFine * 0.45);
-        r += 255 * glow * 0.85;
-        g += 105 * glow * 0.8;
-        b += 18 * glow * 0.35;
-      } else if (biome.id === 'glacial' && edge < 0.011 && nLow > 0.46) {
-        const frost = (1 - edge / 0.011) * 0.55;
-        r += 130 * frost;
-        g += 215 * frost;
-        b += 250 * frost;
-      } else if (biome.id === 'radioactive' && edge < 0.01 && nLow > 0.5) {
-        const rad = (1 - edge / 0.01) * 0.5;
-        r += 85 * rad;
-        g += 235 * rad;
-        b += 70 * rad;
-      } else if (biome.id === 'crystalline' && edge < 0.008 && nLow > 0.62) {
-        const crys = (1 - edge / 0.008) * 0.35;
-        r += 110 * crys;
-        g += 95 * crys;
-        b += 215 * crys;
+      r = r * (1 - speck * 0.42) + speckRgb[0] * speck * 0.52;
+      g = g * (1 - speck * 0.42) + speckRgb[1] * speck * 0.52;
+      b = b * (1 - speck * 0.42) + speckRgb[2] * speck * 0.52;
+
+      const microAO = 0.86 + (h - 0.42) * 0.28;
+      if (biome.id === 'crystalline') {
+        const grassTint = Math.max(0, Math.min(1, (0.58 - nLow) * 2.1));
+        r = r * (1 - grassTint * 0.12) + grassTint * 10;
+        g = g * (1 - grassTint * 0.03) + grassTint * 22;
+        b = b * (1 - grassTint * 0.10);
+      } else if (biome.id === 'magma' && edge < 0.01 && nLow > 0.48) {
+        const glow = (1 - edge / 0.01) * (0.72 + nFine * 0.4);
+        r += 240 * glow * 0.85;
+        g += 95 * glow * 0.7;
+        b += 15 * glow * 0.3;
+      } else if (biome.id === 'glacial') {
+        const drift = Math.max(0, nLow - 0.42) * 1.4;
+        r += 22 * drift;
+        g += 28 * drift;
+        b += 34 * drift;
       }
 
       const idx = (y * size + x) * 4;
-      cImg.data[idx] = Math.max(0, Math.min(255, Math.round(r * ao)));
-      cImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(g * ao)));
-      cImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round(b * ao)));
+      cImg.data[idx] = Math.max(0, Math.min(255, Math.round(r * microAO)));
+      cImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(g * microAO)));
+      cImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round(b * microAO)));
       cImg.data[idx + 3] = 255;
 
-      // Wet-stone damp patches reflecting torches, lamps & muzzle flash without plastic gloss
-      const puddle = Math.max(0, Math.min(1, (0.44 - nLow) * 3.8));
-      const baseRough = biome.id === 'glacial' ? 0.28 : 0.78;
-      const roughVal = Math.max(0.14, Math.min(0.96, baseRough - puddle * 0.48 + (1 - h) * 0.16 + (nFine - 0.5) * 0.18));
+      const baseRough = biome.id === 'glacial' ? 0.72 : 0.94;
+      const roughVal = Math.max(0.55, Math.min(0.99, baseRough + (0.5 - h) * 0.08 + (nFine - 0.5) * 0.06));
       const rb = Math.round(roughVal * 255);
       rImg.data[idx] = rb;
       rImg.data[idx + 1] = rb;
@@ -246,11 +236,11 @@ export function createBiomeFloorPbr(biome: BiomeDef, anisotropy: number, size = 
   }
   cCtx.putImageData(cImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
-  const nCanvas = heightToNormalCanvas(heights, size, biome.id === 'glacial' ? 3.2 : 4.8);
+  const nCanvas = heightToNormalCanvas(heights, size, biome.id === 'glacial' ? 1.4 : 1.8);
 
-  const map = configureTexture(colorCanvas, true, anisotropy, 36, 36);
-  const normalMap = configureTexture(nCanvas, false, anisotropy, 36, 36);
-  const roughnessMap = configureTexture(roughCanvas, false, anisotropy, 36, 36);
+  const map = configureTexture(colorCanvas, true, anisotropy, 16, 16);
+  const normalMap = configureTexture(nCanvas, false, anisotropy, 16, 16);
+  const roughnessMap = configureTexture(roughCanvas, false, anisotropy, 16, 16);
 
   return {
     map,

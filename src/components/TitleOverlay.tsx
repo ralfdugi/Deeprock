@@ -14,6 +14,8 @@ interface TitleOverlayProps {
   onSelectMap: (idx: number) => void;
   onSelectStarter: (idx: number) => void;
   onStart: () => void;
+  onContinue?: () => void;
+  hasSavedRun?: boolean;
   onOpenProfile: () => void;
   onOpenSettings: () => void;
   onOpenArmory: () => void;
@@ -30,6 +32,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onSelectMap,
   onSelectStarter,
   onStart,
+  onContinue,
+  hasSavedRun,
   onOpenProfile,
   onOpenSettings,
   onOpenArmory,
@@ -58,6 +62,18 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               >
                 Rozpocznij misję
               </button>
+              {hasSavedRun && onContinue && (
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.currentTarget.blur();
+                    onContinue();
+                  }}
+                  className="drg-btn-secondary border-amber-400/70 text-amber-200 px-4 py-2.5 rounded-md font-display text-lg font-bold tracking-wide uppercase cursor-pointer whitespace-nowrap"
+                >
+                  Kontynuuj zapis
+                </button>
+              )}
               <button
                 type="button"
                 onClick={e => {
@@ -101,7 +117,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               </button>
               <PWAInstallButton />
             </div>
-            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-stone-200 tracking-wide drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+            <div className="mt-2.5 inline-flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1 rounded-md bg-black/50 backdrop-blur-sm text-xs font-semibold text-stone-100 tracking-wide">
               <span style={{ color: currentClass.cssColor }}>{currentClass.shortName}</span>
               <span className="text-stone-400">·</span>
               <span style={{ color: currentBiome.accentCss }}>{currentBiome.name}</span>

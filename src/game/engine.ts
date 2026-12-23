@@ -4,7 +4,16 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { gameAudio } from './audio';
-import { createCavernEnvMap, createCavernTerrainGeometry, createOrganicRockGeo } from './cavernEnv';
+import { createOrganicRockGeo } from './cavernEnv';
+import {
+  createHorizonSmokePlumes,
+  createOutdoorEnvMap,
+  createOutdoorFoliageSet,
+  createOutdoorSkyDome,
+  createOutdoorTerrainGeometry,
+  getOutdoorTerrainHeight,
+  type SmokePlumeHandle,
+} from './outdoorEnv';
 import {
   ARENA_RADIUS,
   CLASSES_DB,
@@ -18,7 +27,6 @@ import {
 import {
   createBiomePillar,
   createBoscoModel,
-  createCavernCeiling,
   createCrystalCluster,
   createDwarfModel,
   createEnemyAssetCache,
@@ -26,8 +34,6 @@ import {
   createFireBrazier,
   createFlareMesh,
   createFppWeaponViewmodel,
-  createGothicArch,
-  createIndustrialCavernSet,
   createLootBeamTexture,
   createOreVeinModel,
   createRunicCircleTexture,
@@ -269,6 +275,8 @@ export class DeepRockEngine {
   private dustPoints: THREE.Points | null = null;
   private emberPoints: THREE.Points | null = null;
   private braziers: BrazierHandle[] = [];
+  private smokeHandles: SmokePlumeHandle[] = [];
+  private autoSaveTimer = 0;
   private biomeRockMat: THREE.MeshStandardMaterial | null = null;
   private runicPadMesh: THREE.Mesh | null = null;
   private heroAuraMesh: THREE.Mesh | null = null;
@@ -460,7 +468,7 @@ export class DeepRockEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 0.96;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
@@ -474,20 +482,20 @@ export class DeepRockEngine {
     this.renderer.setSize(w, h, false);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(70, w / h, 0.12, 200);
+    this.camera = new THREE.PerspectiveCamera(72, w / h, 0.12, 340);
     this.camera.rotation.order = 'YXZ';
     this.camera.position.copy(this.camPos);
     this.scene.add(this.camera);
 
-    this.envRT = createCavernEnvMap(this.renderer, 0x56b4ff, 0xff9438);
+    this.envRT = createOutdoorEnvMap(this.renderer, MAPS_DB[0].id);
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 1.15;
+    this.scene.environmentIntensity = 0.95;
 
-    // True HDR UnrealBloom post-processing on real GPUs for next-gen shooter glow & depth
+    // Subtle filmic bloom only on brightest HDR highlights (sun disc, muzzle flash) — zero hazy washout!
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.48, 0.42, 0.8);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.08, 0.2, 1.25);
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
     }
@@ -608,36 +616,36 @@ export class DeepRockEngine {
   }
 
   private setupLights() {
-    this.hemiLight = new THREE.HemisphereLight(0x7c8cff, 0x16121c, 0.56);
+    this.hemiLight = new THREE.HemisphereLight(0xcfe7ff, 0x4d4635, 1.08);
     this.lightsGroup.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffdfb0, 2.55);
-    this.keyLight.position.set(18, 32, 16);
+    this.keyLight = new THREE.DirectionalLight(0xfff0cc, 2.95);
+    this.keyLight.position.set(42, 34, -64);
     const sz = this.settings.shadowMapSize || 1024;
     if (!this.isSoftwareGl && this.settings.shadows) {
       this.keyLight.castShadow = true;
       this.keyLight.shadow.mapSize.set(sz, sz);
       this.keyLight.shadow.camera.near = 5;
-      this.keyLight.shadow.camera.far = 85;
-      const d = 32;
+      this.keyLight.shadow.camera.far = 160;
+      const d = 58;
       this.keyLight.shadow.camera.left = -d;
       this.keyLight.shadow.camera.right = d;
       this.keyLight.shadow.camera.top = d;
       this.keyLight.shadow.camera.bottom = -d;
       this.keyLight.shadow.bias = -0.0005;
-      this.keyLight.shadow.normalBias = 0.03;
+      this.keyLight.shadow.normalBias = 0.035;
     }
     this.lightsGroup.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x826cff, 1.48);
-    this.rimLight.position.set(-20, 14, -22);
+    this.rimLight = new THREE.DirectionalLight(0x99ccff, 0.92);
+    this.rimLight.position.set(-34, 24, 38);
     this.lightsGroup.add(this.rimLight);
 
-    this.playerLight = new THREE.PointLight(0xffcf7d, 18, 18, 1.35);
+    this.playerLight = new THREE.PointLight(0xffdfaa, 4, 14, 1.6);
     this.playerLight.position.set(0, 2.6, 0);
     this.lightsGroup.add(this.playerLight);
 
-    this.playerSpot = new THREE.SpotLight(0xfff1cf, 28, 26, Math.PI / 5.0, 0.52, 1.25);
+    this.playerSpot = new THREE.SpotLight(0xfff5db, 8, 22, Math.PI / 5.0, 0.65, 1.5);
     this.playerSpot.position.set(0, 1.9, 0);
     this.playerSpot.target = this.playerSpotTarget;
     this.lightsGroup.add(this.playerSpot);
@@ -864,164 +872,200 @@ export class DeepRockEngine {
     this.keyLight.color.setHex(biome.keyLightHex);
     this.rimLight.color.setHex(biome.rimLightHex);
 
+    // Dispose old arena geometries/materials/textures cleanly to prevent GPU memory leaks on biome switch
+    const disposedMats = new Set<THREE.Material>();
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedTex = new Set<THREE.Texture>();
+    const sharedTex = new Set<THREE.Texture>([
+      this.armorMaps.normalMap,
+      this.armorMaps.roughnessMap,
+      this.chitinMaps.normalMap,
+      this.chitinMaps.roughnessMap,
+      this.fxPack.contactShadow,
+    ]);
+    if (this.runicCircleTex) sharedTex.add(this.runicCircleTex);
+    if (this.softParticleTex) sharedTex.add(this.softParticleTex);
+    if (this.lootBeamTex) sharedTex.add(this.lootBeamTex);
+
+    this.arenaGroup.traverse(obj => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+        if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+          disposedGeos.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m || disposedMats.has(m)) continue;
+          disposedMats.add(m);
+          const rec = m as unknown as Record<string, unknown>;
+          for (const key of ['map', 'normalMap', 'roughnessMap']) {
+            const t = rec[key];
+            if (t instanceof THREE.Texture && !sharedTex.has(t) && !disposedTex.has(t)) {
+              disposedTex.add(t);
+              t.dispose();
+            }
+          }
+          m.dispose();
+        }
+      } else if (obj instanceof THREE.Sprite) {
+        const sm = obj.material;
+        if (sm && !disposedMats.has(sm)) {
+          disposedMats.add(sm);
+          if (sm.map && !sharedTex.has(sm.map) && !disposedTex.has(sm.map)) {
+            disposedTex.add(sm.map);
+            sm.map.dispose();
+          }
+          sm.dispose();
+        }
+      }
+    });
+
     this.clearGroup(this.arenaGroup);
+    this.smokeHandles = [];
     this.floorPbr?.dispose();
     this.rockPbr?.dispose();
 
-    // Regenerate moody subterranean HDR environment reflections for active biome
     this.envRT.dispose();
-    const envWarm = biome.id === 'glacial' ? 0x38bdf8 : biome.id === 'radioactive' ? 0xbef264 : 0xff9438;
-    this.envRT = createCavernEnvMap(this.renderer, biome.crystalA, envWarm);
+    this.envRT = createOutdoorEnvMap(this.renderer, biome.id);
     this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = 0.92;
+
+    const skyDome = createOutdoorSkyDome(biome.id);
+    this.arenaGroup.add(skyDome);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.floorPbr = createBiomeFloorPbr(biome, maxAniso, this.isSoftwareGl ? 256 : 512);
     this.rockPbr = createRockPbr(biome, maxAniso, 256);
 
-    const floorMat = new THREE.MeshPhysicalMaterial({
-      color: 0xd8d4e0,
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
       map: this.floorPbr.map,
       normalMap: this.floorPbr.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
       roughnessMap: this.floorPbr.roughnessMap,
-      roughness: biome.id === 'glacial' ? 0.32 : 0.76,
-      metalness: biome.id === 'glacial' ? 0.24 : 0.16,
-      clearcoat: biome.id === 'glacial' ? 0.72 : 0.42,
-      clearcoatRoughness: biome.id === 'glacial' ? 0.2 : 0.3,
-      envMapIntensity: 1.25,
+      roughness: biome.id === 'glacial' ? 0.72 : 0.96,
+      metalness: 0.0,
       vertexColors: true,
     });
-    const floor = new THREE.Mesh(createCavernTerrainGeometry(ARENA_RADIUS), floorMat);
+    const floor = new THREE.Mesh(createOutdoorTerrainGeometry(ARENA_RADIUS, biome.id), floorMat);
     floor.receiveShadow = true;
     this.arenaGroup.add(floor);
 
     const boundaryMat = new THREE.MeshBasicMaterial({
-      color: biome.crystalA,
+      color: biome.id === 'glacial' ? 0x38bdf8 : 0xeab308,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.16,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const ring = new THREE.Mesh(new THREE.RingGeometry(ARENA_RADIUS - 0.55, ARENA_RADIUS + 0.15, 64), boundaryMat);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(ARENA_RADIUS - 0.6, ARENA_RADIUS + 0.15, 72), boundaryMat);
     ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.025;
+    ring.position.y = 0.08;
     this.arenaGroup.add(ring);
 
     const padMat = new THREE.MeshStandardMaterial({
-      color: 0x3b3d46,
-      metalness: 0.65,
-      roughness: 0.4,
+      color: 0x5c5b56,
+      metalness: 0.25,
+      roughness: 0.82,
       normalMap: this.armorMaps.normalMap,
     });
-    const pad = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.55, 0.12, 8), padMat);
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 4.1, 0.12, 8), padMat);
     pad.position.y = 0.03;
     pad.receiveShadow = true;
     this.arenaGroup.add(pad);
     const padTrim = new THREE.Mesh(
-      new THREE.RingGeometry(2.65, 2.95, 8),
-      new THREE.MeshBasicMaterial({ color: 0xf2b749, transparent: true, opacity: 0.78, side: THREE.DoubleSide }),
+      new THREE.RingGeometry(2.95, 3.25, 8),
+      new THREE.MeshBasicMaterial({ color: 0xe6b440, transparent: true, opacity: 0.58, side: THREE.DoubleSide }),
     );
     padTrim.rotation.x = -Math.PI / 2;
-    padTrim.position.y = 0.095;
+    padTrim.position.y = 0.098;
     this.arenaGroup.add(padTrim);
 
-    // Diablo / Eternium glowing rotating runic sanctum circle
     if (this.runicCircleTex) {
       const runicMat = new THREE.MeshBasicMaterial({
         map: this.runicCircleTex,
-        color: biome.id === 'glacial' ? 0x7dd3fc : biome.id === 'radioactive' ? 0xbef264 : 0xffbe55,
+        color: biome.id === 'glacial' ? 0x7dd3fc : 0xf4c44e,
         transparent: true,
-        opacity: 0.62,
-        blending: THREE.AdditiveBlending,
+        opacity: 0.22,
         depthWrite: false,
         side: THREE.DoubleSide,
       });
-      this.runicPadMesh = new THREE.Mesh(new THREE.PlaneGeometry(8.8, 8.8), runicMat);
+      this.runicPadMesh = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 7.6), runicMat);
       this.runicPadMesh.rotation.x = -Math.PI / 2;
       this.runicPadMesh.position.y = 0.105;
       this.arenaGroup.add(this.runicPadMesh);
-
-      const heroAuraMat = new THREE.MeshBasicMaterial({
-        map: this.runicCircleTex,
-        color: 0xffd275,
-        transparent: true,
-        opacity: 0.34,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      this.heroAuraMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 2.8), heroAuraMat);
-      this.heroAuraMesh.rotation.x = -Math.PI / 2;
-      this.heroAuraMesh.position.y = 0.055;
-      this.arenaGroup.add(this.heroAuraMesh);
+      this.heroAuraMesh = null;
     }
 
-    const beaconBaseMat = new THREE.MeshStandardMaterial({ color: 0x20232c, metalness: 0.72, roughness: 0.36 });
+    const beaconBaseMat = new THREE.MeshStandardMaterial({ color: 0x2e3136, metalness: 0.65, roughness: 0.45 });
     const beaconGlowMat = new THREE.MeshStandardMaterial({
       color: 0xffc857,
       emissive: 0xf59e0b,
-      emissiveIntensity: 2.2,
-      roughness: 0.2,
+      emissiveIntensity: 0.9,
+      roughness: 0.25,
     });
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 0.2, 8), beaconBaseMat);
-      post.position.set(Math.cos(a) * 4.4, 0.1, Math.sin(a) * 4.4);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 0.22, 8), beaconBaseMat);
+      post.position.set(Math.cos(a) * 4.8, 0.11, Math.sin(a) * 4.8);
       this.arenaGroup.add(post);
       const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.06, 8), beaconGlowMat);
-      bulb.position.set(Math.cos(a) * 4.4, 0.22, Math.sin(a) * 4.4);
+      bulb.position.set(Math.cos(a) * 4.8, 0.24, Math.sin(a) * 4.8);
       this.arenaGroup.add(bulb);
     }
 
-    // 8 Forged iron fire braziers strictly flanking the 4 mining rails (ZERO overlap with tracks or spawn sightline!)
     this.braziers = [];
     const flameHex = biome.id === 'glacial' ? 0x38bdf8 : biome.id === 'radioactive' ? 0xa3e635 : 0xff7b29;
     const coreHex = biome.id === 'glacial' ? 0xe0f2fe : biome.id === 'radioactive' ? 0xf7fee7 : 0xffe066;
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
-      const r = i % 2 === 0 ? 11.2 : 13.8;
-      const withRealLight = !this.isSoftwareGl && i % 2 === 0;
-      const br = createFireBrazier(flameHex, coreHex, withRealLight, i * 0.95);
-      br.group.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
-      if (br.light) br.light.visible = this.settings.lights;
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const r = 16.5;
+      const bx = Math.cos(a) * r;
+      const bz = Math.sin(a) * r;
+      const by = getOutdoorTerrainHeight(bx, bz, ARENA_RADIUS);
+      const br = createFireBrazier(flameHex, coreHex, false, i * 1.1);
+      br.group.position.set(bx, by, bz);
       this.arenaGroup.add(br.group);
       this.braziers.push(br);
     }
 
-    const rockMat = new THREE.MeshPhysicalMaterial({
+    const rockMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.rockPbr.map,
       normalMap: this.rockPbr.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
       roughnessMap: this.rockPbr.roughnessMap,
-      roughness: biome.id === 'glacial' ? 0.56 : 0.84,
-      metalness: 0.1,
-      clearcoat: biome.id === 'glacial' ? 0.65 : 0.26,
-      clearcoatRoughness: biome.id === 'glacial' ? 0.24 : 0.42,
-      envMapIntensity: 1.1,
+      roughness: biome.id === 'glacial' ? 0.72 : 0.94,
+      metalness: 0.02,
     });
     this.biomeRockMat = rockMat;
 
     this.obstacles = createArenaObstacles();
     this.obstacles.forEach((obs, i) => {
       const pillar = createBiomePillar(biome, rockMat, obs.r, i + 1);
-      pillar.position.set(obs.x, 0, obs.z);
+      const oy = getOutdoorTerrainHeight(obs.x, obs.z, ARENA_RADIUS);
+      pillar.position.set(obs.x, oy - 0.15, obs.z);
       this.arenaGroup.add(pillar);
     });
 
-    const spireGeo = createOrganicRockGeo(3.6, 2, 5.1, 0.28, true, 1.25);
-    const spireCount = 34;
+    const spireGeo = createOrganicRockGeo(3.2, 2, 5.1, 0.28, true, 0.85);
+    const spireCount = 32;
     const spireInst = new THREE.InstancedMesh(spireGeo, rockMat, spireCount);
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
     for (let i = 0; i < spireCount; i++) {
-      const a = (i / spireCount) * Math.PI * 2;
-      const dist = ARENA_RADIUS + 4.2 + (i % 3) * 2.2;
-      dummy.position.set(Math.cos(a) * dist, 1.8 + (i % 4) * 1.1, Math.sin(a) * dist);
-      dummy.rotation.set(i * 0.4, a, i * 0.25);
-      dummy.scale.set(0.9 + (i % 3) * 0.45, 1.4 + (i % 4) * 0.55, 0.9 + ((i + 1) % 3) * 0.4);
+      const a = (i / spireCount) * Math.PI * 2 + Math.sin(i * 3.2) * 0.1;
+      const dist = ARENA_RADIUS + 2.5 + (i % 4) * 5.2;
+      const sx = Math.cos(a) * dist;
+      const sz = Math.sin(a) * dist;
+      const sy = getOutdoorTerrainHeight(sx, sz, ARENA_RADIUS);
+      dummy.position.set(sx, sy + 0.2, sz);
+      dummy.rotation.set(i * 0.35, a, i * 0.2);
+      dummy.scale.set(0.95 + (i % 3) * 0.42, 0.72 + (i % 4) * 0.34, 0.95 + ((i + 1) % 3) * 0.38);
       dummy.updateMatrix();
       spireInst.setMatrixAt(i, dummy.matrix);
-      const shade = 0.44 + ((i * 19) % 10) * 0.03;
-      color.setRGB(shade, shade * 0.96, shade * 1.06);
+      const shade = 0.78 + ((i * 19) % 10) * 0.025;
+      color.setRGB(shade, shade * 0.97, shade * 0.93);
       spireInst.setColorAt(i, color);
     }
     spireInst.instanceMatrix.needsUpdate = true;
@@ -1030,51 +1074,44 @@ export class DeepRockEngine {
     this.arenaGroup.add(spireInst);
 
     for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2 + 0.14;
-      const dist = ARENA_RADIUS - 3.5 - (i % 3) * 3.8;
-      const cluster = createCrystalCluster(i % 2 === 0 ? biome.crystalA : biome.crystalB, 0.9 + (i % 3) * 0.28);
-      cluster.position.set(Math.cos(a) * dist, 0, Math.sin(a) * dist);
+      const a = (i / 16) * Math.PI * 2 + 0.18;
+      const dist = ARENA_RADIUS - 8 - (i % 3) * 7.5;
+      const cx = Math.cos(a) * dist;
+      const cz = Math.sin(a) * dist;
+      const cy = getOutdoorTerrainHeight(cx, cz, ARENA_RADIUS);
+      const cluster = createCrystalCluster(i % 2 === 0 ? biome.crystalA : biome.crystalB, 0.8 + (i % 3) * 0.22);
+      cluster.position.set(cx, cy, cz);
       cluster.rotation.y = a * 2;
       this.arenaGroup.add(cluster);
     }
 
-    // 4 Monumental Gothic Dwarven Archways framing the arena perimeter
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2;
-      const arch = createGothicArch(rockMat, biome.crystalA, 1.05);
-      arch.position.set(Math.cos(a) * (ARENA_RADIUS + 0.6), 0, Math.sin(a) * (ARENA_RADIUS + 0.6));
-      arch.lookAt(0, 0, 0);
-      this.arenaGroup.add(arch);
-    }
+    const foliage = createOutdoorFoliageSet(ARENA_RADIUS, biome.id);
+    this.arenaGroup.add(foliage.group);
 
-    // Enclosed massive vaulted cavern ceiling & hanging stalactites for true subterranean FPP depth
-    const ceiling = createCavernCeiling(rockMat, biome.crystalA, ARENA_RADIUS);
-    this.arenaGroup.add(ceiling);
-
-    // Dense industrial dwarven architecture: steel trusses, mining rails, crates, tanks, floodlights, scree boulders & cliff parallax walls
-    const industrial = createIndustrialCavernSet(ARENA_RADIUS, rockMat, biome.crystalA);
-    this.arenaGroup.add(industrial);
+    const smoke = createHorizonSmokePlumes(ARENA_RADIUS, biome.id);
+    this.smokeHandles = smoke.handles;
+    this.arenaGroup.add(smoke.group);
 
     if (!this.softParticleTex) {
       this.softParticleTex = createSoftGlowParticleTexture();
     }
-    const moteCount = 96;
+    const moteCount = 64;
     const motePos = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const r = Math.random() * (ARENA_RADIUS + 4);
       motePos[i * 3] = Math.cos(a) * r;
-      motePos[i * 3 + 1] = 0.6 + Math.random() * 10;
+      motePos[i * 3 + 1] = 0.4 + Math.random() * 3.8;
       motePos[i * 3 + 2] = Math.sin(a) * r;
     }
     const moteGeo = new THREE.BufferGeometry();
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
     const moteMat = new THREE.PointsMaterial({
-      color: biome.crystalA,
+      color: 0xfff5d6,
       map: this.softParticleTex,
-      size: 0.36,
+      size: 0.16,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.22,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -1112,26 +1149,26 @@ export class DeepRockEngine {
     this.clearGroup(this.veinGroup);
     this.oreVeins = [];
 
-    const specs: Array<'nitra' | 'gold' | 'morkite'> = [
-      'nitra', 'gold', 'nitra', 'gold', 'nitra', 'gold', 'morkite', 'nitra', 'gold', 'morkite',
-    ];
-    for (let i = 0; i < specs.length; i++) {
-      const kind = specs[i];
-      const a = (i / specs.length) * Math.PI * 2 + 0.2;
-      const dist = 10 + (i % 3) * 8.5;
+    const pattern: Array<'nitra' | 'gold' | 'morkite'> = ['nitra', 'gold', 'morkite', 'nitra', 'gold', 'nitra'];
+    const totalVeins = 24;
+    for (let i = 0; i < totalVeins; i++) {
+      const kind = pattern[i % pattern.length];
+      const a = (i / totalVeins) * Math.PI * 2 + 0.17;
+      const dist = 12 + (i % 4) * 14.5;
       const rawX = Math.cos(a) * dist;
       const rawZ = Math.sin(a) * dist;
-      const safe = resolveObstacleCollision(rawX, rawZ, 2.0, this.obstacles, ARENA_RADIUS - 3);
+      const safe = resolveObstacleCollision(rawX, rawZ, 2.2, this.obstacles, ARENA_RADIUS - 5);
+      const vy = getOutdoorTerrainHeight(safe.x, safe.z, ARENA_RADIUS);
       const model = createOreVeinModel(kind, this.biomeRockMat || undefined);
-      model.group.position.set(safe.x, 0, safe.z);
+      model.group.position.set(safe.x, vy, safe.z);
       this.veinGroup.add(model.group);
       this.oreVeins.push({
         kind,
         x: safe.x,
         z: safe.z,
         progress: 0,
-        mineTime: kind === 'nitra' ? 2.1 : kind === 'gold' ? 1.8 : 2.3,
-        yieldAmt: kind === 'nitra' ? 12 : kind === 'gold' ? 18 : 10,
+        mineTime: kind === 'nitra' ? 1.55 : kind === 'gold' ? 1.4 : 1.75,
+        yieldAmt: kind === 'nitra' ? 14 : kind === 'gold' ? 20 : 12,
         respawnTimer: 0,
         depleted: false,
         sparkTimer: 0,
@@ -1352,6 +1389,7 @@ export class DeepRockEngine {
 
   public togglePause() {
     if (this.screen === 'playing') {
+      this.autoSaveProgress();
       this.setScreen('paused');
     } else if (this.screen === 'paused' || this.screen === 'shop') {
       this.setScreen('playing');
@@ -1359,6 +1397,9 @@ export class DeepRockEngine {
   }
 
   public returnToTitle() {
+    if (this.runTime > 1 && this.screen !== 'gameover') {
+      this.autoSaveProgress();
+    }
     this.resetRunState(false);
     this.setScreen('title');
   }
@@ -1757,6 +1798,59 @@ export class DeepRockEngine {
     this.callbacks.onSavesChange(this.saveSlots);
     this.callbacks.onToast(`Zapisano w slocie ${slotIdx + 1}`);
     this.emitHud();
+  }
+
+  /** Silent local autosave so progress survives browser reload / app restart */
+  public autoSaveProgress(slotIdx = 0) {
+    if (slotIdx < 0 || slotIdx > 2 || this.screen === 'title' || this.screen === 'gameover') return;
+    const prev = this.saveSlots[slotIdx];
+    const snap: RunSnapshot = {
+      runId: this.runId,
+      time: this.runTime,
+      wave: this.wave,
+      kills: this.kills,
+      score: this.score,
+      nitra: this.nitra,
+      gold: this.gold,
+      morkite: this.morkite,
+      level: this.level,
+      xp: this.xp,
+      xpNext: this.xpNext,
+      hp: Math.round(this.hp),
+      maxHp: this.maxHp,
+      moveSpeed: this.moveSpeed,
+      dmgMult: this.dmgMult,
+      rateMult: this.rateMult,
+      rangeMult: this.rangeMult,
+      accMult: this.accMult,
+      projSpeedMult: this.projSpeedMult,
+      bonusProjectiles: this.bonusProjectiles,
+      acquiredPerks: [...this.acquiredPerks],
+      posX: this.px,
+      posZ: this.pz,
+      weapons: this.weapons.map(w => ({ id: w.def.id, level: w.level })),
+    };
+
+    const alreadyCounted = prev?.lastCountedRunId === this.runId ? prev.lastCountedKills : 0;
+    const deltaKills = Math.max(0, this.kills - alreadyCounted);
+    const nextSlot: SaveSlotData = {
+      date: new Date().toLocaleDateString('pl-PL'),
+      dwarfClass: this.selectedClass,
+      className: CLASSES_DB[this.selectedClass].shortName,
+      mapIdx: this.selectedMapIdx,
+      mapName: MAPS_DB[this.selectedMapIdx].name,
+      starterIdx: this.selectedStarterIdx,
+      bestScore: Math.max(prev?.bestScore || 0, this.score),
+      totalKills: (prev?.totalKills || 0) + deltaKills,
+      lastCountedRunId: this.runId,
+      lastCountedKills: this.kills,
+      runSnapshot: snap,
+    };
+    this.saveSlots = [...this.saveSlots];
+    this.saveSlots[slotIdx] = nextSlot;
+    storeSaveSlots(this.saveSlots);
+    this.loadedSlotIdx = slotIdx;
+    this.callbacks.onSavesChange(this.saveSlots);
   }
 
   public loadFromSlot(slotIdx: number) {
@@ -2234,21 +2328,21 @@ export class DeepRockEngine {
       }
 
       const d = Math.hypot(this.px - v.x, this.pz - v.z);
-      if (d <= 2.95) {
+      if (d <= 3.45) {
         activeVein = v;
         v.progress = Math.min(1, v.progress + dt / v.mineTime);
-        v.ringMat.opacity = 0.45 + v.progress * 0.5;
-        v.crystalGroup.scale.setScalar(1 - v.progress * 0.38);
+        v.ringMat.opacity = 0.48 + v.progress * 0.48;
+        v.crystalGroup.scale.setScalar(1 - v.progress * 0.36);
         v.sparkTimer -= dt;
         if (v.sparkTimer <= 0) {
-          v.sparkTimer = 0.22;
+          v.sparkTimer = 0.18;
           const color = v.kind === 'nitra' ? 0xef4444 : v.kind === 'gold' ? 0xfacc15 : 0x22d3ee;
-          this.spawnBurst(v.x, 0.9, v.z, color, 4, 4.2, 0.14);
+          this.spawnBurst(v.x, 0.9, v.z, color, 5, 4.6, 0.14);
           gameAudio.playHit(false);
         }
         if (v.progress >= 1) {
           v.depleted = true;
-          v.respawnTimer = 28;
+          v.respawnTimer = 24;
           v.crystalGroup.visible = false;
           v.ringMesh.visible = false;
           if (v.kind === 'nitra') {
@@ -2266,6 +2360,7 @@ export class DeepRockEngine {
             this.spawnPopup(`+${v.yieldAmt} Morkit`, '#67e8f9', v.x, 1.8, v.z, 1.2);
           }
           gameAudio.playPickup(v.kind === 'nitra' ? 'nitra' : 'gold');
+          this.autoSaveProgress();
           this.emitHud();
         }
       } else {
@@ -2509,8 +2604,14 @@ export class DeepRockEngine {
       this.playerSpotTarget.position.set(this.px + Math.sin(this.pyaw) * 8, 0.2, this.pz + Math.cos(this.pyaw) * 8);
     }
 
-    // 2. Proximity mining of Gold & Nitra ore veins
     this.stepMiningVeins(dt);
+
+    // Periodic silent local autosave every 12s
+    this.autoSaveTimer += dt;
+    if (this.autoSaveTimer >= 12) {
+      this.autoSaveTimer = 0;
+      this.autoSaveProgress();
+    }
 
     // 3. Flare update
     this.flareCooldown = Math.max(0, this.flareCooldown - dt);
@@ -2838,6 +2939,14 @@ export class DeepRockEngine {
         b.light.intensity = 22 + flick * 18;
       }
     }
+    const smokeT = performance.now() * 0.001;
+    for (const s of this.smokeHandles) {
+      const drift = Math.sin(smokeT * s.speed + s.phase);
+      s.sprite.position.x = s.baseX + drift * 2.6;
+      s.sprite.position.y = s.baseY + Math.cos(smokeT * s.speed * 0.7 + s.phase) * 1.4;
+      const sc = s.scaleBase * (1 + drift * 0.06);
+      s.sprite.scale.set(sc * 1.25, sc, 1);
+    }
   }
 
   private updateShockwaves(dt: number) {
@@ -2934,9 +3043,10 @@ export class DeepRockEngine {
         this.touchMove.x;
       const targetRoll = -Math.max(-1, Math.min(1, strafeInput)) * 0.024;
       const roll = THREE.MathUtils.lerp(this.camera.rotation.z, targetRoll, Math.min(1, dt * 8));
+      const groundY = getOutdoorTerrainHeight(this.px, this.pz, ARENA_RADIUS);
       this.camera.position.set(
         this.px + (Math.random() - 0.5) * shake * 0.4,
-        1.64 + dashHop + headBob + breathing + (Math.random() - 0.5) * shake * 0.3,
+        groundY + 1.64 + dashHop + headBob + breathing + (Math.random() - 0.5) * shake * 0.3,
         this.pz + (Math.random() - 0.5) * shake * 0.4,
       );
       this.camera.rotation.set(
@@ -3188,7 +3298,7 @@ export class DeepRockEngine {
     }
 
     this.minimapAccum += dt;
-    if (this.minimapAccum >= 0.08 && this.screen === 'playing') {
+    if (this.minimapAccum >= 0.1 && this.screen === 'playing') {
       this.minimapAccum = 0;
       this.drawMinimap();
     }

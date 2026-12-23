@@ -1595,52 +1595,57 @@ export function createFppWeaponViewmodel(_maps: SharedMaterialMaps): FppViewmode
   const weaponBody = new THREE.Group();
   weaponPivot.add(weaponBody);
 
-  const addArmoredGauntlet = (parent: THREE.Group, isLeft: boolean, classColor: number) => {
-    // Dark tactical slate armor plate — zero pastel neon sleeve under key light!
+  const addArmoredGauntlet = (parent: THREE.Group, isLeft: boolean) => {
     const gloveMat = new THREE.MeshStandardMaterial({
-      color: 0x222730,
-      metalness: 0.42,
-      roughness: 0.72,
+      color: 0x242a2e,
+      metalness: 0.25,
+      roughness: 0.78,
     });
-    const stripeMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(classColor).multiplyScalar(0.32),
-      metalness: 0.58,
-      roughness: 0.54,
+    const sleeveMat = new THREE.MeshStandardMaterial({
+      color: 0x2e3538,
+      metalness: 0.14,
+      roughness: 0.88,
+    });
+    const strapMat = new THREE.MeshStandardMaterial({
+      color: 0x3f433b,
+      metalness: 0.28,
+      roughness: 0.74,
     });
     const arm = new THREE.Group();
 
     if (isLeft) {
-      // Sculpted cylindrical forearm entering from lower-left to cup angled foregrip
-      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.046, 0.34, 12), underArmorMat);
-      forearm.rotation.set(Math.PI / 2 - 0.16, 0, -0.22);
-      forearm.position.set(-0.125, -0.125, -0.02);
-      arm.add(forearm);
+      const armCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.26, -0.21, 0.22),
+        new THREE.Vector3(-0.15, -0.14, 0.01),
+        new THREE.Vector3(-0.072, -0.072, -0.165),
+      ]);
+      const sleeve = new THREE.Mesh(new THREE.TubeGeometry(armCurve, 14, 0.044, 12, false), sleeveMat);
+      arm.add(sleeve);
 
-      const armorPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.052, 0.18, 8), gloveMat);
-      armorPlate.rotation.set(Math.PI / 2 - 0.16, 0, -0.22);
-      armorPlate.position.set(-0.115, -0.11, -0.06);
-      arm.add(armorPlate);
+      const guard = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.049, 0.16, 12), gloveMat);
+      guard.rotation.set(Math.PI / 2 - 0.34, -0.42, -0.2);
+      guard.position.set(-0.135, -0.125, -0.025);
+      arm.add(guard);
 
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.047, 0.049, 0.028, 12), stripeMat);
-      cuff.rotation.set(Math.PI / 2 - 0.16, 0, -0.22);
-      cuff.position.set(-0.088, -0.088, -0.145);
-      arm.add(cuff);
+      const strap = new THREE.Mesh(new THREE.CylinderGeometry(0.047, 0.048, 0.026, 14), strapMat);
+      strap.rotation.set(Math.PI / 2 - 0.34, -0.42, -0.2);
+      strap.position.set(-0.09, -0.088, -0.125);
+      arm.add(strap);
 
-      // Palm & 4 articulated curled armored fingers wrapping under foregrip
-      const palm = new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 8), darkGripMat);
-      palm.scale.set(1.05, 0.72, 1.3);
-      palm.position.set(-0.055, -0.072, -0.185);
+      const palm = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 10), darkGripMat);
+      palm.scale.set(1.02, 0.72, 1.32);
+      palm.position.set(-0.052, -0.068, -0.175);
       arm.add(palm);
 
       for (let f = 0; f < 4; f++) {
-        const finger = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.01, 0.048, 8), gloveMat);
-        finger.rotation.z = -Math.PI / 2 + 0.35;
-        finger.position.set(-0.02, -0.07 + f * 0.002, -0.215 + f * 0.022);
+        const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.0085, 0.034, 4, 8), gloveMat);
+        finger.rotation.z = -Math.PI / 2 + 0.38;
+        finger.position.set(-0.018, -0.066 + f * 0.002, -0.206 + f * 0.02);
         arm.add(finger);
       }
-      const thumb = new THREE.Mesh(new THREE.CylinderGeometry(0.0095, 0.011, 0.046, 8), darkGripMat);
-      thumb.rotation.set(0.3, 0, 0.65);
-      thumb.position.set(-0.055, -0.042, -0.175);
+      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.032, 4, 8), darkGripMat);
+      thumb.rotation.set(0.28, 0, 0.72);
+      thumb.position.set(-0.054, -0.032, -0.168);
       arm.add(thumb);
     } else {
       // Sculpted right wrist & armored gauntlet gripping the pistol grip
@@ -1654,7 +1659,7 @@ export function createFppWeaponViewmodel(_maps: SharedMaterialMaps): FppViewmode
       cuff.position.set(0.042, -0.118, 0.165);
       arm.add(cuff);
 
-      const backhand = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), gloveMat);
+      const backhand = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), underArmorMat);
       backhand.scale.set(0.92, 0.86, 1.25);
       backhand.position.set(0.028, -0.095, 0.125);
       arm.add(backhand);
@@ -1690,9 +1695,8 @@ export function createFppWeaponViewmodel(_maps: SharedMaterialMaps): FppViewmode
       side: THREE.DoubleSide,
     });
 
-    // Armored dwarven hands
-    addArmoredGauntlet(weaponBody, true, classColor);
-    addArmoredGauntlet(weaponBody, false, classColor);
+    addArmoredGauntlet(weaponBody, true);
+    addArmoredGauntlet(weaponBody, false);
 
     // Sculpted beveled ExtrudeGeometry heavy tactical firearm receiver (REAL curved machined contours — ZERO bricks!)
     const rxLen = arch === 'sniper' || arch === 'railgun' ? 0.56 : arch === 'minigun' ? 0.5 : 0.44;
@@ -1786,53 +1790,49 @@ export function createFppWeaponViewmodel(_maps: SharedMaterialMaps): FppViewmode
     foregrip.position.set(0, -0.06, -0.19);
     weaponBody.add(foregrip);
 
-    // Sleek beveled Picatinny rail teeth
-    const railBase = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.01, 0.28), gunmetalMat);
-    railBase.position.set(0, 0.072, 0.0);
+    const railBase = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.01, 0.38), gunmetalMat);
+    railBase.position.set(0, 0.072, -0.025);
     weaponBody.add(railBase);
-    for (let i = 0; i < 8; i++) {
-      const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.007, 0.015), brushedTitaniumMat);
-      tooth.position.set(0, 0.079, -0.108 + i * 0.031);
+    for (let i = 0; i < 14; i++) {
+      const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.0065, 0.012), brushedTitaniumMat);
+      tooth.position.set(0, 0.079, -0.195 + i * 0.0265);
       weaponBody.add(tooth);
     }
 
-    // Rounded arched OPEN-FRAME Holographic Reflex Sight (ExtrudeGeometry arch — ZERO blocky cube hood!)
     const holo = new THREE.Group();
-    holo.position.set(0, 0.082, 0.045);
+    holo.position.set(0, 0.082, 0.042);
     const hoodShape = new THREE.Shape();
-    hoodShape.moveTo(-0.031, 0);
-    hoodShape.lineTo(-0.031, 0.044);
-    hoodShape.quadraticCurveTo(-0.031, 0.064, 0, 0.066);
-    hoodShape.quadraticCurveTo(0.031, 0.064, 0.031, 0.044);
-    hoodShape.lineTo(0.031, 0);
-    hoodShape.lineTo(0.024, 0);
-    hoodShape.lineTo(0.024, 0.042);
-    hoodShape.quadraticCurveTo(0.024, 0.056, 0, 0.058);
-    hoodShape.quadraticCurveTo(-0.024, 0.056, -0.024, 0.042);
-    hoodShape.lineTo(-0.024, 0);
+    hoodShape.moveTo(-0.036, 0);
+    hoodShape.lineTo(-0.036, 0.036);
+    hoodShape.absarc(0, 0.036, 0.036, Math.PI, 0, true);
+    hoodShape.lineTo(0.036, 0);
+    hoodShape.lineTo(0.03, 0);
+    hoodShape.lineTo(0.03, 0.035);
+    hoodShape.absarc(0, 0.035, 0.03, 0, Math.PI, false);
+    hoodShape.lineTo(-0.03, 0);
     hoodShape.closePath();
     const hoodGeo = new THREE.ExtrudeGeometry(hoodShape, {
-      depth: 0.036,
+      depth: 0.016,
       bevelEnabled: true,
-      bevelThickness: 0.004,
-      bevelSize: 0.003,
+      bevelThickness: 0.0022,
+      bevelSize: 0.0018,
       bevelSegments: 2,
-      curveSegments: 12,
+      curveSegments: 20,
     });
-    hoodGeo.translate(0, 0, -0.018);
+    hoodGeo.translate(0, 0, -0.008);
     const hoodMesh = new THREE.Mesh(hoodGeo, gunmetalMat);
     holo.add(hoodMesh);
-    const holoBase = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.014, 12), brushedTitaniumMat);
-    holoBase.scale.set(1.1, 1, 1.45);
+    const holoBase = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.012, 0.068), brushedTitaniumMat);
+    holoBase.position.set(0, 0.003, 0.002);
     holo.add(holoBase);
 
-    const glass = new THREE.Mesh(new THREE.CircleGeometry(0.027, 20), opticGlassMat);
-    glass.position.set(0, 0.032, -0.005);
+    const glass = new THREE.Mesh(new THREE.CircleGeometry(0.031, 24), opticGlassMat);
+    glass.position.set(0, 0.035, -0.002);
     holo.add(glass);
-    const retRing = new THREE.Mesh(new THREE.RingGeometry(0.01, 0.0135, 22), reticleMat);
-    retRing.position.set(0, 0.032, -0.004);
-    const retDot = new THREE.Mesh(new THREE.CircleGeometry(0.0036, 12), reticleMat);
-    retDot.position.set(0, 0.032, -0.003);
+    const retRing = new THREE.Mesh(new THREE.RingGeometry(0.0085, 0.0108, 24), reticleMat);
+    retRing.position.set(0, 0.035, -0.001);
+    const retDot = new THREE.Mesh(new THREE.CircleGeometry(0.0026, 12), reticleMat);
+    retDot.position.set(0, 0.035, 0);
     holo.add(retRing, retDot);
     weaponBody.add(holo);
 
@@ -1873,7 +1873,7 @@ export function createFppWeaponViewmodel(_maps: SharedMaterialMaps): FppViewmode
     const beamMat = new THREE.MeshBasicMaterial({
       color: elementColor === 0xf4c44e ? 0xef4444 : elementColor,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.09,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });

@@ -193,6 +193,11 @@ export default function App() {
           onSelectMap={idx => engineRef.current?.setSelection({ mapIdx: idx })}
           onSelectStarter={idx => engineRef.current?.setSelection({ starterIdx: idx })}
           onStart={() => engineRef.current?.startNewRun()}
+          hasSavedRun={saves.some(s => Boolean(s?.runSnapshot))}
+          onContinue={() => {
+            const idx = saves.findIndex(s => Boolean(s?.runSnapshot));
+            if (idx >= 0) engineRef.current?.loadFromSlot(idx);
+          }}
           onOpenProfile={() => engineRef.current?.openProfile()}
           onOpenSettings={() => setShowTitleSettings(true)}
           onOpenArmory={() => setShowArmory(true)}
