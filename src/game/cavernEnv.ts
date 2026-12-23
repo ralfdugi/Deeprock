@@ -1,4 +1,5 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { abs, color, dot, float, normalView, positionViewDirection, pow, smoothstep, uv } from 'three/tsl';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
@@ -8,10 +9,10 @@ import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
  * warm amber firelight + cool cyan crystal glows with authentic Unreal-style depth.
  */
 export function createCavernEnvMap(
-  renderer: THREE.WebGLRenderer,
+  renderer: THREE.WebGPURenderer,
   accentHex = 0x56b4ff,
   warmHex = 0xff9438,
-): THREE.WebGLRenderTarget {
+): THREE.CubeRenderTarget {
   const envScene = new THREE.Scene();
   envScene.background = new THREE.Color(0x09080e);
 
@@ -263,42 +264,21 @@ export function createVolumetricMistTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Smooth GLSL Fresnel + vertical fade ShaderMaterial for volumetric god-rays & lamp cones (zero hard cone edges!) */
-export function createVolumetricRayMaterial(colorHex: number, opacity = 0.14): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uColor: { value: new THREE.Color(colorHex) },
-      uOpacity: { value: opacity },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      varying vec3 vNormalView;
-      varying vec3 vViewPos;
-      void main() {
-        vUv = uv;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vViewPos = -mvPos.xyz;
-        vNormalView = normalize(normalMatrix * normal);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uColor;
-      uniform float uOpacity;
-      varying vec2 vUv;
-      varying vec3 vNormalView;
-      varying vec3 vViewPos;
-      void main() {
-        float ndotv = abs(dot(normalize(vNormalView), normalize(vViewPos)));
-        float edgeFade = pow(ndotv, 2.3);
-        float vertFade = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.52, vUv.y);
-        float alpha = uOpacity * edgeFade * vertFade;
-        gl_FragColor = vec4(uColor, alpha);
-      }
-    `,
+/** Smooth TSL Fresnel + vertical fade NodeMaterial for volumetric god-rays & lamp cones (WebGPU & WebGL2 compatible) */
+export function createVolumetricRayMaterial(colorHex: number, opacity = 0.14): THREE.MeshBasicNodeMaterial {
+  const mat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
+
+  const ndotv = abs(dot(normalView, positionViewDirection));
+  const edgeFade = pow(ndotv, 2.3);
+  const vUv = uv();
+  const vertFade = smoothstep(0.0, 0.28, vUv.y).mul(smoothstep(1.0, 0.52, vUv.y));
+
+  mat.colorNode = color(colorHex);
+  mat.opacityNode = float(opacity).mul(edgeFade).mul(vertFade);
+  return mat;
 }

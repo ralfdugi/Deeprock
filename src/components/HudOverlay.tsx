@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { GameSettings, HudSnapshot } from '../game/types';
+import { DEFAULT_HUD_LAYOUT } from '../game/data';
+import type { GameSettings, HudElementId, HudSnapshot } from '../game/types';
 import { WeaponSvg } from '../game/weaponSvg';
 import { OreIcon, UtilityIcon } from './HudIcons';
 
@@ -18,6 +19,8 @@ interface HudOverlayProps {
   onLookDelta: (dx: number, dy: number, isTouchSwipe?: boolean) => void;
   onTouchFire: (firing: boolean) => void;
   onToggleCamera: () => void;
+  onAdsChange?: (active: boolean) => void;
+  onQuickTurn180?: () => void;
   minimapRef: React.RefObject<HTMLCanvasElement | null>;
 }
 
@@ -51,6 +54,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onLookDelta,
   onTouchFire,
   onToggleCamera,
+  onAdsChange,
+  onQuickTurn180,
   minimapRef,
 }) => {
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
@@ -59,14 +64,17 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const lowHp = hpPct <= 30;
   const shopPct = Math.max(0, Math.min(100, (hud.nitra / Math.max(1, hud.nextShopNitra)) * 100));
 
-  // Robust multi-device Analog Joystick tracking (pointerId instead of e.buttons!)
   const stickRef = useRef<HTMLDivElement | null>(null);
   const knobRef = useRef<HTMLDivElement | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const stickOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const [stickOrigin, setStickOrigin] = useState<{ x: number; y: number } | null>(null);
   const lookPointerIdRef = useRef<number | null>(null);
   const lastLookPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const firePointerIdRef = useRef<number | null>(null);
   const lastFirePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const adsPointerIdRef = useRef<number | null>(null);
+  const [adsHeld, setAdsHeld] = useState(false);
   const [touchAimRing, setTouchAimRing] = useState<{ x: number; y: number } | null>(null);
   const [autoShowStick, setAutoShowStick] = useState(false);
 
@@ -89,15 +97,34 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         ? false
         : autoShowStick;
 
-  const updateStickFromEvent = (clientX: number, clientY: number) => {
-    const el = stickRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const maxR = rect.width * 0.36;
-    let dx = clientX - cx;
-    let dy = clientY - cy;
+  const isDynamicStick = settings.dynamicTouchStick !== false;
+  const layout = settings.hudLayout ?? DEFAULT_HUD_LAYOUT;
+  const getCfg = (id: HudElementId) => layout[id] ?? DEFAULT_HUD_LAYOUT[id];
+  const hudPosStyle = (id: HudElementId): React.CSSProperties => {
+    const cfg = getCfg(id);
+    const scale = cfg.scale * (settings.hudScale || 1);
+    return {
+      left: `${cfg.x}%`,
+      top: `${cfg.y}%`,
+      transform: `translate(-${cfg.x}%, -${cfg.y}%) scale(${scale})`,
+      opacity: Math.max(0.1, Math.min(1, cfg.opacity * (settings.hudOpacity ?? 1))),
+    };
+  };
+
+  const fireCfg = getCfg('fire');
+  const dashCfg = getCfg('dash');
+  const flareCfg = getCfg('flare');
+  const minimapCfg = getCfg('minimap');
+  const joystickCfg = getCfg('joystick');
+  const vitalsCfg = getCfg('vitals');
+  const weaponsCfg = getCfg('weapons');
+  const adsCfg = getCfg('ads');
+  const shopBtnCfg = getCfg('shopBtn');
+  const turn180Cfg = getCfg('turn180');
+
+  const updateStickFromOrigin = (originX: number, originY: number, clientX: number, clientY: number, maxR = 46) => {
+    let dx = clientX - originX;
+    let dy = clientY - originY;
     const dist = Math.hypot(dx, dy);
     if (dist > maxR && dist > 0.001) {
       dx = (dx / dist) * maxR;
@@ -109,8 +136,20 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     onTouchMove(dx / maxR, dy / maxR);
   };
 
+  const updateFixedStickFromEvent = (clientX: number, clientY: number) => {
+    const el = stickRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxR = rect.width * 0.36;
+    updateStickFromOrigin(cx, cy, clientX, clientY, maxR);
+  };
+
   const resetStick = () => {
     activePointerIdRef.current = null;
+    stickOriginRef.current = null;
+    setStickOrigin(null);
     if (knobRef.current) {
       knobRef.current.style.transform = 'translate(0px, 0px)';
     }
@@ -122,7 +161,66 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
   return (
     <div className="fixed inset-0 z-15 pointer-events-none select-none">
-      {/* Call of Duty: Mobile-style Right-Side Touch Aim Zone (independent multi-touch + floating thumb ring) */}
+      {/* Dynamic Left Touch Movement Zone: analog spawns centered ONLY where touched */}
+      {showAnalog && isDynamicStick && joystickCfg.visible && (
+        <div
+          role="application"
+          aria-label="Strefa lewego analoga chodzenia"
+          onPointerDown={e => {
+            if (activePointerIdRef.current !== null) return;
+            activePointerIdRef.current = e.pointerId;
+            const origin = { x: e.clientX, y: e.clientY };
+            stickOriginRef.current = origin;
+            setStickOrigin(origin);
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore unsupported capture
+            }
+            onTouchMove(0, 0);
+          }}
+          onPointerMove={e => {
+            if (activePointerIdRef.current !== e.pointerId || !stickOriginRef.current) return;
+            updateStickFromOrigin(
+              stickOriginRef.current.x,
+              stickOriginRef.current.y,
+              e.clientX,
+              e.clientY,
+              46 * joystickCfg.scale,
+            );
+          }}
+          onPointerUp={e => {
+            if (activePointerIdRef.current === e.pointerId) resetStick();
+          }}
+          onPointerCancel={e => {
+            if (activePointerIdRef.current === e.pointerId) resetStick();
+          }}
+          onLostPointerCapture={resetStick}
+          className="pointer-events-auto fixed top-14 bottom-0 left-0 w-[44%] touch-none"
+        />
+      )}
+
+      {/* Floating Left Analog Joystick centered at exact touch location */}
+      {showAnalog && isDynamicStick && joystickCfg.visible && stickOrigin && (
+        <div
+          aria-hidden="true"
+          style={{
+            left: `${stickOrigin.x}px`,
+            top: `${stickOrigin.y}px`,
+            transform: `translate(-50%, -50%) scale(${joystickCfg.scale})`,
+            opacity: Math.max(0.15, joystickCfg.opacity * (settings.hudOpacity ?? 1)),
+          }}
+          className="fixed w-32 h-32 rounded-full border-2 border-amber-300/75 bg-black/50 flex items-center justify-center pointer-events-none shadow-[0_6px_24px_rgba(0,0,0,0.65)]"
+        >
+          <div className="absolute inset-2 rounded-full border border-amber-200/25 pointer-events-none" />
+          <div
+            ref={knobRef}
+            className="w-12 h-12 rounded-full bg-amber-400/90 border-2 border-amber-100 shadow-md pointer-events-none"
+          />
+        </div>
+      )}
+
+      {/* Right-Side Touch Aim Zone (independent multi-touch + floating thumb ring) */}
       {showAnalog && isFpp && (
         <>
           <div
@@ -178,14 +276,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       )}
 
       {/* Centered Dynamic Tactical FPP Crosshair & Hitmarker */}
-      {isFpp && (
+      {isFpp && settings.showCrosshair && (
         <div
           aria-hidden="true"
           className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
         >
-          {/* Center precision dot */}
           <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-amber-300 shadow-[0_0_6px_rgba(245,158,11,0.95)]" />
-          {/* 4 dynamic crosshair ticks */}
           <div
             className="absolute left-1/2 -translate-x-1/2 w-[2px] h-2.5 bg-amber-100/90 shadow-[0_0_4px_rgba(0,0,0,0.95)] transition-[top] duration-75"
             style={{ top: `${-(crosshairGap + 10)}px` }}
@@ -202,7 +298,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             className="absolute top-1/2 -translate-y-1/2 h-[2px] w-2.5 bg-amber-100/90 shadow-[0_0_4px_rgba(0,0,0,0.95)] transition-[left] duration-75"
             style={{ left: `${crosshairGap}px` }}
           />
-          {/* Hitmarker X */}
           {hud.hitmarkerActive && (
             <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7">
               <div
@@ -234,82 +329,85 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         />
       )}
 
-      {/* TOP-LEFT CLUSTER: Vitality, XP Level, Ore Resources & Supply Pod Button */}
-      <div className="fixed top-3 left-3 flex flex-col gap-2 max-w-[265px]">
-        <div className="drg-hud-panel rounded-md px-3 py-2">
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300">Pancerz HP</span>
-            <span className="font-mono-num text-base font-bold text-stone-100">
-              {hud.hp}
-              <span className="text-xs text-stone-400">/{hud.maxHp}</span>
-            </span>
-          </div>
-          <div className="relative h-2.5 w-full bg-stone-900 rounded-sm overflow-hidden mt-1 border border-stone-700">
-            <div
-              className="absolute inset-y-0 left-0 bg-amber-300/70 transition-all duration-200"
-              style={{ width: `${ghostPct}%` }}
-            />
-            <div
-              className="absolute inset-y-0 left-0 bg-red-500 transition-all duration-75"
-              style={{ width: `${hpPct}%` }}
-            />
-          </div>
-
-          <div className="flex items-baseline justify-between gap-3 mt-2">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-sky-300">Poz. {hud.level}</span>
-            <span className="font-mono-num text-[11px] font-semibold text-sky-200">
-              {hud.xp}/{hud.xpNext} XP
-            </span>
-          </div>
-          <div className="h-1.5 w-full bg-stone-900 rounded-sm overflow-hidden mt-0.5 border border-stone-700">
-            <div className="h-full bg-sky-400 transition-all duration-100" style={{ width: `${xpPct}%` }} />
-          </div>
-        </div>
-
-        {/* Ore strip */}
-        <div className="drg-hud-panel rounded-md px-2.5 py-1.5 flex items-center gap-3 text-xs font-mono-num font-bold">
-          <span className="flex items-center gap-1 text-red-300" title="Nitra">
-            <OreIcon kind="nitra" className="w-4 h-4" />
-            {hud.nitra}
-          </span>
-          <span className="flex items-center gap-1 text-amber-300" title="Złoto">
-            <OreIcon kind="gold" className="w-4 h-4" />
-            {hud.gold}
-          </span>
-          <span className="flex items-center gap-1 text-cyan-300" title="Morkit">
-            <OreIcon kind="morkite" className="w-4 h-4" />
-            {hud.morkite}
-          </span>
-        </div>
-
-        {/* Nitra Supply Pod shop trigger */}
-        <button
-          type="button"
-          tabIndex={-1}
-          onClick={e => {
-            e.currentTarget.blur();
-            onOpenShop();
-          }}
-          className={`pointer-events-auto rounded-md px-2.5 py-1.5 text-left border transition-colors cursor-pointer ${
-            hud.shopReady
-              ? 'bg-red-900/90 border-amber-300 text-amber-100 shadow-[0_0_16px_rgba(245,158,11,0.45)]'
-              : 'drg-hud-panel text-stone-300'
-          }`}
+      {/* VITALS CLUSTER (Customizable via HUD Editor) */}
+      {vitalsCfg.visible && (
+        <div
+          style={hudPosStyle('vitals')}
+          className="fixed flex flex-col gap-2 max-w-[265px]"
         >
-          <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider">
-            <span>{hud.shopReady ? 'Kapsuła gotowa! [B]' : 'Sklep za Nitrę [B]'}</span>
-            <span className="font-mono-num text-red-300">
-              {hud.nitra}/{hud.nextShopNitra}
+          <div className="drg-hud-panel rounded-md px-3 py-2">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300">Pancerz HP</span>
+              <span className="font-mono-num text-base font-bold text-stone-100">
+                {hud.hp}
+                <span className="text-xs text-stone-400">/{hud.maxHp}</span>
+              </span>
+            </div>
+            <div className="relative h-2.5 w-full bg-stone-900 rounded-sm overflow-hidden mt-1 border border-stone-700">
+              <div
+                className="absolute inset-y-0 left-0 bg-amber-300/70 transition-all duration-200"
+                style={{ width: `${ghostPct}%` }}
+              />
+              <div
+                className="absolute inset-y-0 left-0 bg-red-500 transition-all duration-75"
+                style={{ width: `${hpPct}%` }}
+              />
+            </div>
+
+            <div className="flex items-baseline justify-between gap-3 mt-2">
+              <span className="text-[10px] font-bold uppercase tracking-widest text-sky-300">Poz. {hud.level}</span>
+              <span className="font-mono-num text-[11px] font-semibold text-sky-200">
+                {hud.xp}/{hud.xpNext} XP
+              </span>
+            </div>
+            <div className="h-1.5 w-full bg-stone-900 rounded-sm overflow-hidden mt-0.5 border border-stone-700">
+              <div className="h-full bg-sky-400 transition-all duration-100" style={{ width: `${xpPct}%` }} />
+            </div>
+          </div>
+
+          <div className="drg-hud-panel rounded-md px-2.5 py-1.5 flex items-center gap-3 text-xs font-mono-num font-bold">
+            <span className="flex items-center gap-1 text-red-300" title="Nitra">
+              <OreIcon kind="nitra" className="w-4 h-4" />
+              {hud.nitra}
+            </span>
+            <span className="flex items-center gap-1 text-amber-300" title="Złoto">
+              <OreIcon kind="gold" className="w-4 h-4" />
+              {hud.gold}
+            </span>
+            <span className="flex items-center gap-1 text-cyan-300" title="Morkit">
+              <OreIcon kind="morkite" className="w-4 h-4" />
+              {hud.morkite}
             </span>
           </div>
-          <div className="h-1.5 w-full bg-stone-950 rounded-sm overflow-hidden mt-1 border border-stone-700/70">
-            <div
-              className={`h-full transition-all duration-150 ${hud.shopReady ? 'bg-amber-400' : 'bg-red-500'}`}
-              style={{ width: `${shopPct}%` }}
-            />
-          </div>
-        </button>
-      </div>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={e => {
+              e.currentTarget.blur();
+              onOpenShop();
+            }}
+            className={`pointer-events-auto rounded-md px-2.5 py-1.5 text-left border transition-colors cursor-pointer ${
+              hud.shopReady
+                ? 'bg-red-900/90 border-amber-300 text-amber-100 shadow-[0_0_16px_rgba(245,158,11,0.45)]'
+                : 'drg-hud-panel text-stone-300'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider">
+              <span>{hud.shopReady ? 'Kapsuła gotowa! [B]' : 'Sklep za Nitrę [B]'}</span>
+              <span className="font-mono-num text-red-300">
+                {hud.nitra}/{hud.nextShopNitra}
+              </span>
+            </div>
+            <div className="h-1.5 w-full bg-stone-950 rounded-sm overflow-hidden mt-1 border border-stone-700/70">
+              <div
+                className={`h-full transition-all duration-150 ${hud.shopReady ? 'bg-amber-400' : 'bg-red-500'}`}
+                style={{ width: `${shopPct}%` }}
+              />
+            </div>
+          </button>
+        </div>
+      )}
 
       {/* TOP-CENTER: Wave / Event progress / Clock / Score + Boss Bar */}
       <div className="fixed top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
@@ -358,14 +456,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           )}
         </div>
 
-        {/* Compact mobile compass readout */}
         {isFpp && (
           <div className="sm:hidden drg-hud-panel rounded px-2.5 py-0.5 font-mono-num text-[11px] font-bold tracking-widest text-amber-200">
             {formatHeading(hud.headingDeg)}
           </div>
         )}
 
-        {/* Active Boss Health Bar */}
         {hud.boss && (
           <div className="drg-hud-panel rounded-md px-3 py-1.5 w-[290px] sm:w-[380px] border-red-500/70">
             <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-red-300">
@@ -383,7 +479,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
         )}
 
-        {/* Wave event announcement banner */}
         {hud.waveBanner && (
           <div className="bg-red-950/90 border border-amber-400/70 px-4 py-1 rounded text-xs font-display font-extrabold uppercase tracking-widest text-amber-200">
             {hud.waveBanner}
@@ -407,7 +502,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* TOP-RIGHT: Utility Square Icon Buttons + FPS + Weapons */}
+      {/* TOP-RIGHT: Utility Square Icon Buttons + FPS */}
       <div className="fixed top-3 right-3 flex flex-col items-end gap-2">
         <div className="pointer-events-auto flex items-center gap-1.5">
           <button
@@ -492,8 +587,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             {settings.showFrametime ? `${hud.frameMs.toFixed(1)} ms` : ''}
           </div>
         )}
+      </div>
 
-        <div className="flex flex-col gap-1.5 mt-1">
+      {/* WEAPONS LIST (Customizable via HUD Editor) */}
+      {weaponsCfg.visible && (
+        <div
+          style={hudPosStyle('weapons')}
+          className="fixed flex flex-col gap-1.5"
+        >
           {hud.weapons.map(w => (
             <div key={w.id} className="drg-hud-panel rounded-md px-2 py-1 flex items-center gap-2 min-w-[112px]">
               <WeaponSvg
@@ -507,70 +608,44 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </div>
           ))}
         </div>
+      )}
+
+      {/* RADAR MINIMAP (Customizable via HUD Editor; canvas stays mounted for engine) */}
+      <div
+        style={hudPosStyle('minimap')}
+        className={`fixed drg-hud-panel rounded-full p-1 ${minimapCfg.visible ? 'hidden sm:block' : 'hidden'}`}
+      >
+        <canvas ref={minimapRef} width={96} height={96} className="block rounded-full" />
       </div>
 
-      {/* BOTTOM-LEFT: Radar Minimap, Flare & Bosco Synergy */}
-      {showAnalog ? (
-        <>
-          <div className="fixed bottom-40 left-4 drg-hud-panel rounded-full p-1 hidden sm:[@media(min-height:540px)]:block">
-            <canvas ref={minimapRef} width={96} height={96} className="block rounded-full" />
-          </div>
-          <div className="fixed bottom-2 left-36 pointer-events-auto flex items-center gap-2">
-            <button
-              type="button"
-              tabIndex={-1}
-              disabled={hud.flareCooldown > 0}
-              onClick={e => {
-                e.currentTarget.blur();
-                onThrowFlare();
-              }}
-              aria-label="Rzuć flarę (F)"
-              className={`drg-hud-panel rounded-md px-2.5 py-2 flex items-center gap-1.5 text-xs font-bold cursor-pointer ${
-                hud.flareCooldown > 0 ? 'opacity-60 text-stone-400' : 'text-lime-300 hover:border-lime-400'
-              }`}
-            >
-              <UtilityIcon kind="flare" className="w-4 h-4" />
-              <span className="font-mono-num">
-                {hud.flareCooldown > 0 ? `${hud.flareCooldown.toFixed(1)}s` : '[F]'}
-              </span>
-            </button>
+      {/* FLARE + BOSCO BADGE (Customizable via HUD Editor) */}
+      {flareCfg.visible && (
+        <div
+          style={hudPosStyle('flare')}
+          className="fixed pointer-events-auto flex items-center gap-2"
+        >
+          <button
+            type="button"
+            tabIndex={-1}
+            disabled={hud.flareCooldown > 0}
+            onClick={e => {
+              e.currentTarget.blur();
+              onThrowFlare();
+            }}
+            aria-label="Rzuć flarę (F)"
+            className={`drg-hud-panel rounded-md px-2.5 py-2 flex items-center gap-1.5 text-xs font-bold cursor-pointer ${
+              hud.flareCooldown > 0 ? 'opacity-60 text-stone-400' : 'text-lime-300 hover:border-lime-400'
+            }`}
+          >
+            <UtilityIcon kind="flare" className="w-4 h-4" />
+            <span className="font-mono-num">
+              {hud.flareCooldown > 0 ? `${hud.flareCooldown.toFixed(1)}s` : '[F]'}
+            </span>
+          </button>
 
-            <div className="drg-hud-panel rounded-md px-2.5 py-2 text-[10px] leading-tight hidden md:block">
-              <div className="text-stone-400 uppercase tracking-wider font-bold">Bosco</div>
-              <div className="text-amber-300 font-bold">{hud.boscoSynergy}</div>
-            </div>
-          </div>
-        </>
-      ) : (
-        <div className="fixed bottom-3 left-3 flex items-end gap-2.5">
-          <div className="drg-hud-panel rounded-full p-1 hidden sm:block">
-            <canvas ref={minimapRef} width={96} height={96} className="block rounded-full" />
-          </div>
-
-          <div className="pointer-events-auto flex items-center gap-2">
-            <button
-              type="button"
-              tabIndex={-1}
-              disabled={hud.flareCooldown > 0}
-              onClick={e => {
-                e.currentTarget.blur();
-                onThrowFlare();
-              }}
-              aria-label="Rzuć flarę (F)"
-              className={`drg-hud-panel rounded-md px-2.5 py-2 flex items-center gap-1.5 text-xs font-bold cursor-pointer ${
-                hud.flareCooldown > 0 ? 'opacity-60 text-stone-400' : 'text-lime-300 hover:border-lime-400'
-              }`}
-            >
-              <UtilityIcon kind="flare" className="w-4 h-4" />
-              <span className="font-mono-num">
-                {hud.flareCooldown > 0 ? `${hud.flareCooldown.toFixed(1)}s` : '[F]'}
-              </span>
-            </button>
-
-            <div className="drg-hud-panel rounded-md px-2.5 py-2 text-[10px] leading-tight hidden md:block">
-              <div className="text-stone-400 uppercase tracking-wider font-bold">Bosco</div>
-              <div className="text-amber-300 font-bold">{hud.boscoSynergy}</div>
-            </div>
+          <div className="drg-hud-panel rounded-md px-2.5 py-2 text-[10px] leading-tight hidden md:block">
+            <div className="text-stone-400 uppercase tracking-wider font-bold">Bosco</div>
+            <div className="text-amber-300 font-bold">{hud.boscoSynergy}</div>
           </div>
         </div>
       )}
@@ -578,13 +653,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {/* Subtle borderless desktop FPP aiming hint */}
       {isFpp && !hud.pointerLocked && !showAnalog && !hud.miningTargetLabel && (
         <p className="fixed bottom-3 left-1/2 -translate-x-1/2 text-[11px] font-semibold tracking-wider text-stone-300/80 whitespace-nowrap drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] pointer-events-none">
-          Kliknij lub przeciągnij: celowanie · LPM Strzał · V FPP/TPP
+          Kliknij lub przeciągnij: celowanie · LPM Strzał · PPM Zoom · V FPP/TPP
         </p>
       )}
 
-      {/* Manual Touch FIRE Button — CoD Mobile "FIRE + TURN" drag-to-aim while shooting! */}
-      {showAnalog && (
-        <div className="fixed bottom-28 right-2 pointer-events-auto">
+      {/* Manual Touch FIRE Button — Customizable position/size/opacity & CoD Mobile drag-aim */}
+      {showAnalog && fireCfg.visible && (
+        <div style={hudPosStyle('fire')} className="fixed pointer-events-auto">
           <button
             type="button"
             tabIndex={-1}
@@ -630,36 +705,126 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* BOTTOM-RIGHT: Heroic Dash [Space] skill tucked neatly along outer right edge */}
-      <div className="fixed bottom-14 right-2 pointer-events-auto flex items-center gap-2">
-        <button
-          type="button"
-          tabIndex={-1}
-          disabled={hud.dashCooldown > 0}
-          onClick={e => {
-            e.currentTarget.blur();
-            onDash();
-          }}
-          aria-label="Heroiczny skok (Space)"
-          className={`relative overflow-hidden rounded-lg px-4 py-2.5 border-2 font-display text-sm font-extrabold uppercase tracking-wider cursor-pointer transition-colors ${
-            hud.dashCooldown > 0
-              ? 'bg-black/75 border-stone-700 text-stone-400'
-              : 'bg-amber-600/90 border-amber-300 text-stone-950 shadow-[0_0_20px_rgba(245,158,11,0.5)] hover:bg-amber-500'
-          }`}
-        >
-          {hud.dashCooldown > 0 && (
-            <div
-              className="absolute inset-y-0 left-0 bg-amber-500/30 pointer-events-none"
-              style={{
-                width: `${Math.round((1 - hud.dashCooldown / Math.max(0.1, hud.dashMaxCooldown)) * 100)}%`,
-              }}
-            />
-          )}
-          <span className="relative z-10 font-mono-num">
-            {hud.dashCooldown > 0 ? `SKOK ${hud.dashCooldown.toFixed(1)}s` : 'SKOK [SPACE]'}
-          </span>
-        </button>
-      </div>
+      {/* Optional Extra HUD Button: ADS Scope Zoom (added via HUD Editor) */}
+      {adsCfg.visible && (
+        <div style={hudPosStyle('ads')} className="fixed pointer-events-auto">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Przybliżenie celownika ADS"
+            onPointerDown={e => {
+              e.preventDefault();
+              adsPointerIdRef.current = e.pointerId;
+              setAdsHeld(true);
+              onAdsChange?.(true);
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+            }}
+            onPointerUp={e => {
+              if (adsPointerIdRef.current === e.pointerId) {
+                adsPointerIdRef.current = null;
+                setAdsHeld(false);
+                onAdsChange?.(false);
+              }
+            }}
+            onPointerCancel={e => {
+              if (adsPointerIdRef.current === e.pointerId) {
+                adsPointerIdRef.current = null;
+                setAdsHeld(false);
+                onAdsChange?.(false);
+              }
+            }}
+            onLostPointerCapture={() => {
+              adsPointerIdRef.current = null;
+              setAdsHeld(false);
+              onAdsChange?.(false);
+            }}
+            className={`w-16 h-16 rounded-full border-2 font-display text-xs font-extrabold uppercase tracking-wider touch-none cursor-pointer transition-colors ${
+              adsHeld
+                ? 'bg-sky-500 border-white text-white shadow-[0_0_20px_rgba(56,189,248,0.75)]'
+                : 'bg-sky-700/80 border-sky-300 text-sky-50 shadow-[0_0_16px_rgba(14,165,233,0.45)]'
+            }`}
+          >
+            ADS
+          </button>
+        </div>
+      )}
+
+      {/* Optional Extra HUD Button: Quick 180° Turn (added via HUD Editor) */}
+      {turn180Cfg.visible && (
+        <div style={hudPosStyle('turn180')} className="fixed pointer-events-auto">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Szybki obrót o 180 stopni"
+            onClick={e => {
+              e.currentTarget.blur();
+              onQuickTurn180?.();
+            }}
+            className="w-14 h-14 rounded-full border-2 border-amber-300/90 bg-stone-900/85 active:bg-amber-600/80 font-mono-num text-xs font-extrabold text-amber-200 shadow-lg cursor-pointer"
+          >
+            180°
+          </button>
+        </div>
+      )}
+
+      {/* Optional Extra HUD Button: Dedicated Large Nitra Shop Button */}
+      {shopBtnCfg.visible && (
+        <div style={hudPosStyle('shopBtn')} className="fixed pointer-events-auto">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Szybkie otwarcie kapsuły Nitry"
+            onClick={e => {
+              e.currentTarget.blur();
+              onOpenShop();
+            }}
+            className={`px-3.5 py-2 rounded-lg border-2 font-display text-xs font-extrabold uppercase tracking-wider cursor-pointer ${
+              hud.shopReady
+                ? 'bg-red-700/90 border-amber-300 text-amber-100 shadow-[0_0_18px_rgba(245,158,11,0.55)]'
+                : 'bg-red-950/85 border-red-400/75 text-stone-200'
+            }`}
+          >
+            Kapsuła {hud.nitra}/{hud.nextShopNitra}
+          </button>
+        </div>
+      )}
+
+      {/* DASH BUTTON (Customizable via HUD Editor) */}
+      {dashCfg.visible && (
+        <div style={hudPosStyle('dash')} className="fixed pointer-events-auto flex items-center gap-2">
+          <button
+            type="button"
+            tabIndex={-1}
+            disabled={hud.dashCooldown > 0}
+            onClick={e => {
+              e.currentTarget.blur();
+              onDash();
+            }}
+            aria-label="Heroiczny skok (Space)"
+            className={`relative overflow-hidden rounded-lg px-4 py-2.5 border-2 font-display text-sm font-extrabold uppercase tracking-wider cursor-pointer transition-colors ${
+              hud.dashCooldown > 0
+                ? 'bg-black/75 border-stone-700 text-stone-400'
+                : 'bg-amber-600/90 border-amber-300 text-stone-950 shadow-[0_0_20px_rgba(245,158,11,0.5)] hover:bg-amber-500'
+            }`}
+          >
+            {hud.dashCooldown > 0 && (
+              <div
+                className="absolute inset-y-0 left-0 bg-amber-500/30 pointer-events-none"
+                style={{
+                  width: `${Math.round((1 - hud.dashCooldown / Math.max(0.1, hud.dashMaxCooldown)) * 100)}%`,
+                }}
+              />
+            )}
+            <span className="relative z-10 font-mono-num">
+              {hud.dashCooldown > 0 ? `SKOK ${hud.dashCooldown.toFixed(1)}s` : 'SKOK [SPACE]'}
+            </span>
+          </button>
+        </div>
+      )}
 
       {!isFpp && (
         <div className="fixed bottom-3 right-32 pointer-events-auto flex items-center gap-1.5">
@@ -690,12 +855,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* Fixed Multi-Device Virtual Analog Joystick */}
-      {showAnalog && (
+      {/* Fixed Virtual Analog Joystick (only when dynamic touch stick is disabled in settings) */}
+      {showAnalog && !isDynamicStick && joystickCfg.visible && (
         <div
           ref={stickRef}
           role="application"
           aria-label="Wirtualny analog sterowania"
+          style={hudPosStyle('joystick')}
           onPointerDown={e => {
             activePointerIdRef.current = e.pointerId;
             try {
@@ -703,11 +869,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             } catch {
               // ignore unsupported capture
             }
-            updateStickFromEvent(e.clientX, e.clientY);
+            updateFixedStickFromEvent(e.clientX, e.clientY);
           }}
           onPointerMove={e => {
             if (activePointerIdRef.current !== e.pointerId) return;
-            updateStickFromEvent(e.clientX, e.clientY);
+            updateFixedStickFromEvent(e.clientX, e.clientY);
           }}
           onPointerUp={e => {
             if (activePointerIdRef.current === e.pointerId) resetStick();
@@ -716,12 +882,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             if (activePointerIdRef.current === e.pointerId) resetStick();
           }}
           onLostPointerCapture={resetStick}
-          className="pointer-events-auto fixed bottom-1.5 left-1.5 w-32 h-32 rounded-full border-2 border-amber-300/55 bg-black/42 flex items-center justify-center touch-none shadow-[0_6px_24px_rgba(0,0,0,0.65)]"
+          className="pointer-events-auto fixed w-32 h-32 rounded-full border-2 border-amber-300/60 bg-black/45 flex items-center justify-center touch-none shadow-[0_6px_24px_rgba(0,0,0,0.65)]"
         >
           <div className="absolute inset-2 rounded-full border border-amber-200/20 pointer-events-none" />
           <div
             ref={knobRef}
-            className="w-12 h-12 rounded-full bg-amber-400/82 border-2 border-amber-100 shadow-md pointer-events-none"
+            className="w-12 h-12 rounded-full bg-amber-400/85 border-2 border-amber-100 shadow-md pointer-events-none"
           />
         </div>
       )}

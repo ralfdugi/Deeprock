@@ -1,8 +1,6 @@
-import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import * as THREE from 'three/webgpu';
+import { pass } from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { gameAudio } from './audio';
 import { createOrganicRockGeo } from './cavernEnv';
 import {
@@ -48,6 +46,8 @@ import {
 import {
   applyXpGain,
   calculateEnemyStatsForTime,
+  computeAimAssistSteer,
+  computeBulletMagnetismDir,
   computeElementalReaction,
   computeWaveSchedule,
   detectBoscoSynergy,
@@ -244,15 +244,16 @@ export class DeepRockEngine {
   private callbacks: EngineCallbacks;
 
   private isSoftwareGl: boolean;
-  private renderer: THREE.WebGLRenderer;
+  private renderer: THREE.WebGPURenderer;
+  private rendererReady = false;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
-  private envRT: THREE.WebGLRenderTarget;
+  private envRT: THREE.CubeRenderTarget | null = null;
 
   private floorPbr: PbrTextureSet | null = null;
   private rockPbr: PbrTextureSet | null = null;
   private armorMaps: { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture; dispose: () => void };
-  private chitinMaps: { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture; dispose: () => void };
+  private chitinMaps: PbrTextureSet;
   private fxPack: FxTexturePack;
   private enemyCache: EnemyAssetCache;
 
@@ -419,6 +420,7 @@ export class DeepRockEngine {
   private lastDragX = 0;
   private lastDragY = 0;
   private touchFire = false;
+  private adsActive = false;
 
   // Input state
   private keys = new Set<string>();
@@ -434,9 +436,9 @@ export class DeepRockEngine {
   private beamLine: THREE.Line;
   private beamTimer = 0;
 
-  // Post-processing HDR bloom pipeline (real GPUs)
-  private composer: EffectComposer | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
+  // Post-processing HDR TSL RenderPipeline (WebGPU & WebGL2 GPU)
+  private renderPipeline: THREE.RenderPipeline | null = null;
+  private bloomNode: ReturnType<typeof bloom> | null = null;
 
   // Loop management
   private frameId = 0;
@@ -456,51 +458,26 @@ export class DeepRockEngine {
     this.container = container;
     this.callbacks = callbacks;
     this.settings = loadStoredSettings();
+    this.autoFire = this.settings.autoFire;
     this.saveSlots = loadSaveSlots();
     this.prevVolMaster = this.settings.volMaster || 0.75;
     gameAudio.setSettings(this.settings);
 
     this.isSoftwareGl = detectSoftwareGl();
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.96;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.shadows;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.domElement.style.display = 'block';
-    this.renderer.domElement.style.width = '100%';
-    this.renderer.domElement.style.height = '100%';
-    this.renderer.domElement.dataset.testid = 'game-canvas';
-    this.container.appendChild(this.renderer.domElement);
+    this.renderer = this.createRendererInstance(this.settings.renderBackend === 'webgl');
 
     const { w, h } = this.computeRenderSize();
     this.renderer.setPixelRatio(this.computePixelRatio());
     this.renderer.setSize(w, h, false);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(72, w / h, 0.12, 340);
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov || 74, w / h, 0.12, 340);
     this.camera.rotation.order = 'YXZ';
     this.camera.position.copy(this.camPos);
     this.scene.add(this.camera);
 
-    this.envRT = createOutdoorEnvMap(this.renderer, MAPS_DB[0].id);
-    this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.95;
-
-    // Subtle filmic bloom only on brightest HDR highlights (sun disc, muzzle flash) — zero hazy washout!
-    if (!this.isSoftwareGl) {
-      this.composer = new EffectComposer(this.renderer);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.08, 0.2, 1.25);
-      this.composer.addPass(this.bloomPass);
-      this.composer.addPass(new OutputPass());
-    }
-
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.isSoftwareGl ? 1 : 4;
     this.armorMaps = createBrushedArmorMaps(maxAniso);
     this.chitinMaps = createChitinMaps(maxAniso);
     this.fxPack = createFxTexturePack();
@@ -508,6 +485,7 @@ export class DeepRockEngine {
     const sharedMaps = {
       armorNormal: this.armorMaps.normalMap,
       armorRoughness: this.armorMaps.roughnessMap,
+      chitinMap: this.chitinMaps.map,
       chitinNormal: this.chitinMaps.normalMap,
       chitinRoughness: this.chitinMaps.roughnessMap,
       contactShadow: this.fxPack.contactShadow,
@@ -572,10 +550,6 @@ export class DeepRockEngine {
     this.resetRunState(false);
     this.applyGraphicsSettingsToScene();
 
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-    }
-
     this.attachEvents();
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
@@ -590,6 +564,141 @@ export class DeepRockEngine {
 
     this.lastTickMs = performance.now();
     this.stepSimulation(0.016);
+    void this.initRenderer();
+  }
+
+  private createRendererInstance(forceWebGL: boolean): THREE.WebGPURenderer {
+    const r = new THREE.WebGPURenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+      forceWebGL,
+    });
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.toneMappingExposure = 0.96;
+    r.shadowMap.enabled = !this.isSoftwareGl && this.settings.shadows;
+    r.shadowMap.type = THREE.PCFShadowMap;
+    r.domElement.style.display = 'block';
+    r.domElement.style.width = '100%';
+    r.domElement.style.height = '100%';
+    r.domElement.dataset.testid = 'game-canvas';
+    this.container.appendChild(r.domElement);
+    return r;
+  }
+
+  private getSafeAnisotropy(): number {
+    if (this.isSoftwareGl || !this.rendererReady) return 1;
+    try {
+      return Math.max(1, Math.min(16, this.renderer.getMaxAnisotropy()));
+    } catch {
+      return 4;
+    }
+  }
+
+  private updateTextureAnisotropy(aniso: number) {
+    const apply = (tex?: THREE.Texture | null) => {
+      if (!tex) return;
+      tex.anisotropy = aniso;
+      tex.needsUpdate = true;
+    };
+    apply(this.armorMaps.normalMap);
+    apply(this.armorMaps.roughnessMap);
+    apply(this.chitinMaps.map);
+    apply(this.chitinMaps.normalMap);
+    apply(this.chitinMaps.roughnessMap);
+    if (this.floorPbr) {
+      apply(this.floorPbr.map);
+      apply(this.floorPbr.normalMap);
+      apply(this.floorPbr.roughnessMap);
+    }
+    if (this.rockPbr) {
+      apply(this.rockPbr.map);
+      apply(this.rockPbr.normalMap);
+      apply(this.rockPbr.roughnessMap);
+    }
+  }
+
+  private async initRenderer() {
+    try {
+      await this.renderer.init();
+    } catch {
+      if (this.disposed) return;
+      // Fallback safely to WebGL2 backend if WebGPU initialization fails on device
+      if (this.renderer.domElement.parentNode === this.container) {
+        this.container.removeChild(this.renderer.domElement);
+      }
+      try {
+        await this.renderer.dispose();
+      } catch {
+        // ignore cleanup error on failed init
+      }
+      this.renderer = this.createRendererInstance(true);
+      const { w, h } = this.computeRenderSize();
+      this.renderer.setPixelRatio(this.computePixelRatio());
+      this.renderer.setSize(w, h, false);
+      await this.renderer.init();
+    }
+
+    if (this.disposed) {
+      try {
+        await this.renderer.dispose();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    this.rendererReady = true;
+    this.renderer.onDeviceLost = info => {
+      if (this.disposed || info.reason === 'destroyed') return;
+      this.rendererReady = false;
+      this.callbacks.onToast('Reset sterownika GPU — przywracanie widoku 3D...');
+      window.setTimeout(() => {
+        if (this.disposed) return;
+        this.renderPipeline?.dispose();
+        this.renderPipeline = null;
+        this.bloomNode = null;
+        if (this.renderer.domElement.parentNode === this.container) {
+          this.container.removeChild(this.renderer.domElement);
+        }
+        void this.renderer.dispose().finally(() => {
+          if (this.disposed) return;
+          this.renderer = this.createRendererInstance(this.settings.renderBackend === 'webgl');
+          const { w, h } = this.computeRenderSize();
+          this.renderer.setPixelRatio(this.computePixelRatio());
+          this.renderer.setSize(w, h, false);
+          void this.initRenderer();
+        });
+      }, 150);
+    };
+
+    const aniso = this.getSafeAnisotropy();
+    this.updateTextureAnisotropy(aniso);
+
+    const biome = MAPS_DB[this.selectedMapIdx] || MAPS_DB[0];
+    this.envRT?.dispose();
+    this.envRT = createOutdoorEnvMap(this.renderer, biome.id);
+    this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = 0.95;
+
+    // Subtle filmic TSL bloom only on brightest HDR highlights (sun disc, muzzle flash)
+    if (!this.isSoftwareGl) {
+      const pipeline = new THREE.RenderPipeline(this.renderer);
+      const scenePass = pass(this.scene, this.camera);
+      const scenePassColor = scenePass.getTextureNode('output');
+      this.bloomNode = bloom(scenePassColor, 0.08, 0.2, 1.25);
+      pipeline.outputNode = scenePassColor.add(this.bloomNode);
+      this.renderPipeline = pipeline;
+      try {
+        await this.renderer.compileAsync(this.scene, this.camera);
+      } catch {
+        // non-fatal shader warm-up skip
+      }
+    }
+
+    if (this.disposed) return;
+    this.applyGraphicsSettingsToScene();
+    this.lastTickMs = performance.now();
     this.renderer.render(this.scene, this.camera);
     this.scheduleNextFrame();
   }
@@ -879,6 +988,7 @@ export class DeepRockEngine {
     const sharedTex = new Set<THREE.Texture>([
       this.armorMaps.normalMap,
       this.armorMaps.roughnessMap,
+      this.chitinMaps.map,
       this.chitinMaps.normalMap,
       this.chitinMaps.roughnessMap,
       this.fxPack.contactShadow,
@@ -925,15 +1035,17 @@ export class DeepRockEngine {
     this.floorPbr?.dispose();
     this.rockPbr?.dispose();
 
-    this.envRT.dispose();
-    this.envRT = createOutdoorEnvMap(this.renderer, biome.id);
-    this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.92;
+    if (this.rendererReady) {
+      this.envRT?.dispose();
+      this.envRT = createOutdoorEnvMap(this.renderer, biome.id);
+      this.scene.environment = this.envRT.texture;
+      this.scene.environmentIntensity = 0.92;
+    }
 
     const skyDome = createOutdoorSkyDome(biome.id);
     this.arenaGroup.add(skyDome);
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.getSafeAnisotropy();
     this.floorPbr = createBiomeFloorPbr(biome, maxAniso, this.isSoftwareGl ? 256 : 512);
     this.rockPbr = createRockPbr(biome, maxAniso, 256);
 
@@ -1414,8 +1526,8 @@ export class DeepRockEngine {
 
   public toggleAutoFire() {
     this.autoFire = !this.autoFire;
+    this.updateSettings({ autoFire: this.autoFire });
     this.callbacks.onToast(this.autoFire ? 'Auto-ogień włączony' : 'Auto-ogień wyłączony');
-    this.emitHud();
   }
 
   public toggleMute() {
@@ -1471,15 +1583,31 @@ export class DeepRockEngine {
     // Call of Duty: Mobile-style velocity curve: surgical micro-aim + fast swipe turn boost
     const accel = isTouchSwipe ? 1 + Math.min(1.55, mag / 26) : 1.0;
     const baseSens = isTouchSwipe ? 0.0036 : 0.0024;
-    const sens = baseSens * accel;
+    const userSens = Math.max(0.4, Math.min(2.5, this.settings.aimSensitivity || 1.0));
+    const ySign = this.settings.invertY ? -1 : 1;
+    const sens = baseSens * accel * userSens;
     this.fppYaw -= cdx * sens;
-    this.fppPitch = Math.max(-0.54, Math.min(0.7, this.fppPitch - cdy * sens));
+    this.fppPitch = Math.max(-0.54, Math.min(0.7, this.fppPitch - cdy * sens * ySign));
     this.lookSwayX = Math.max(-0.07, Math.min(0.07, this.lookSwayX - cdx * 0.00095));
-    this.lookSwayY = Math.max(-0.05, Math.min(0.05, this.lookSwayY + cdy * 0.00095));
+    this.lookSwayY = Math.max(-0.05, Math.min(0.05, this.lookSwayY + cdy * 0.00095 * ySign));
   }
 
   public setTouchFire(firing: boolean) {
     this.touchFire = firing;
+  }
+
+  public setAdsActive(active: boolean) {
+    this.adsActive = active;
+  }
+
+  public quickTurn180() {
+    if (this.screen !== 'playing') return;
+    if (this.cameraMode === 'fpp') {
+      this.fppYaw += Math.PI;
+    } else {
+      this.pyaw += Math.PI;
+    }
+    this.lookSwayX = 0.06;
   }
 
   public toggleCameraMode() {
@@ -1737,11 +1865,18 @@ export class DeepRockEngine {
   }
 
   public updateSettings(patch: Partial<GameSettings>) {
+    const prevBackend = this.settings.renderBackend;
     this.settings = { ...this.settings, ...patch };
+    if (patch.autoFire !== undefined) {
+      this.autoFire = Boolean(patch.autoFire);
+    }
     storeSettings(this.settings);
     gameAudio.setSettings(this.settings);
     this.applyGraphicsSettingsToScene();
     this.callbacks.onSettingsChange(this.settings);
+    if (patch.renderBackend && patch.renderBackend !== prevBackend) {
+      this.callbacks.onToast('Zmiana silnika WebGPU / WebGL2 zastosuje się po odświeżeniu gry');
+    }
     this.emitHud();
   }
 
@@ -1885,11 +2020,13 @@ export class DeepRockEngine {
       kind ||
       (this.waveEvent === 'phalanx' && Math.random() < 0.65
         ? 'guard'
-        : this.wave >= 4 && Math.random() < 0.14
+        : this.wave >= 4 && Math.random() < 0.18
           ? 'praetorian'
-          : this.wave >= 2 && Math.random() < 0.28
-            ? 'guard'
-            : 'grunt');
+          : this.wave >= 2 && Math.random() < 0.12
+            ? 'praetorian'
+            : Math.random() < (this.wave >= 2 ? 0.28 : 0.18)
+              ? 'guard'
+              : 'grunt');
 
     const a = Math.random() * Math.PI * 2;
     const dist = minDist + Math.random() * 8;
@@ -2057,31 +2194,57 @@ export class DeepRockEngine {
     let sy = 0.95;
     let sz = this.pz;
 
+    const groundY = getOutdoorTerrainHeight(this.px, this.pz, ARENA_RADIUS);
+
     if (isFpp) {
-      // Straight down the center crosshair vector
+      const eyeY = groundY + 1.64;
       const aimDir = new THREE.Vector3();
       this.camera.getWorldDirection(aimDir);
-      // Light auto-aim assist only when player isn't manually clicking and an enemy is near front view
+
+      const assistCandidates = this.enemies
+        .filter(e => e.state !== 'ko')
+        .map(e => ({
+          x: e.x,
+          y: getOutdoorTerrainHeight(e.x, e.z, ARENA_RADIUS) + (e.isBoss ? 1.55 : 0.85),
+          z: e.z,
+        }));
+
       if (!manualFiring && target) {
+        const targetGroundY = getOutdoorTerrainHeight(target.x, target.z, ARENA_RADIUS);
         const toEx = target.x - this.px;
-        const toEy = (target.isBoss ? 1.55 : 0.85) - 1.58;
+        const toEy = targetGroundY + (target.isBoss ? 1.55 : 0.85) - eyeY;
         const toEz = target.z - this.pz;
         const len = Math.hypot(toEx, toEy, toEz) || 1;
         const dot = (toEx / len) * aimDir.x + (toEz / len) * aimDir.z;
-        if (dot > 0.7) {
+        const coneThreshold = this.settings.aimAssist ? 0.58 : 0.7;
+        if (dot > coneThreshold) {
           aimDir.set(toEx / len, toEy / len, toEz / len).normalize();
         } else if (!this.pointerLocked && !this.dragLooking) {
-          // Gentle horizontal auto-aim only for idle auto-fire
           return;
         }
+      } else if (manualFiring && this.settings.aimAssist) {
+        const mag = computeBulletMagnetismDir({
+          enabled: true,
+          strength: this.settings.aimAssistStrength,
+          eyeX: this.px,
+          eyeY,
+          eyeZ: this.pz,
+          dirX: aimDir.x,
+          dirY: aimDir.y,
+          dirZ: aimDir.z,
+          candidates: assistCandidates,
+          maxRange: Math.max(16, stats.range + 4),
+        });
+        aimDir.set(mag.x, mag.y, mag.z);
       }
+
       dirX = aimDir.x;
       dirY = aimDir.y;
       dirZ = aimDir.z;
       const rightX = Math.cos(this.fppYaw);
       const rightZ = -Math.sin(this.fppYaw);
       sx = this.px + rightX * 0.28 + dirX * 0.75;
-      sy = 1.44 + dirY * 0.6;
+      sy = groundY + 1.44 + dirY * 0.6;
       sz = this.pz + rightZ * 0.28 + dirZ * 0.75;
       this.fppViewmodel.triggerMuzzleFlash(elColor);
     } else if (target) {
@@ -2096,9 +2259,10 @@ export class DeepRockEngine {
     }
 
     const baseAngle = Math.atan2(dirX, dirZ);
+    const adsSpreadScale = this.adsActive ? 0.65 : 1;
     for (let i = 0; i < stats.count; i++) {
-      const spreadOffset = (Math.random() - 0.5) * stats.spread * 2;
-      const fan = stats.count > 1 ? ((i / (stats.count - 1)) - 0.5) * Math.min(0.42, stats.spread * 1.1) : 0;
+      const spreadOffset = (Math.random() - 0.5) * stats.spread * 2 * adsSpreadScale;
+      const fan = stats.count > 1 ? ((i / (stats.count - 1)) - 0.5) * Math.min(0.42, stats.spread * 1.1 * adsSpreadScale) : 0;
       const angle = baseAngle + spreadOffset + fan;
       const pitchJitter = isFpp ? (Math.random() - 0.5) * stats.spread * 0.7 : 0;
       const horiz = Math.cos(Math.asin(Math.max(-0.8, Math.min(0.8, dirY))));
@@ -2464,6 +2628,40 @@ export class DeepRockEngine {
       if (this.keys.has('KeyC')) this.fppYaw -= dt * 2.2;
       if (this.keys.has('ArrowLeft')) this.fppYaw += dt * 2.0;
       if (this.keys.has('ArrowRight')) this.fppYaw -= dt * 2.0;
+
+      // Smooth Aim Assist reticle magnetism toward enemies inside frontal cone
+      if (this.settings.aimAssist && this.enemies.length > 0) {
+        const aimActive =
+          this.dragLooking ||
+          this.touchFire ||
+          this.mouseDown ||
+          this.autoFire ||
+          Math.hypot(this.touchMove.x, this.touchMove.y) > 0.1;
+        if (aimActive) {
+          const eyeY = getOutdoorTerrainHeight(this.px, this.pz, ARENA_RADIUS) + 1.64;
+          const steer = computeAimAssistSteer({
+            enabled: true,
+            strength: this.settings.aimAssistStrength,
+            dt,
+            eyeX: this.px,
+            eyeY,
+            eyeZ: this.pz,
+            yaw: this.fppYaw,
+            pitch: this.fppPitch,
+            candidates: this.enemies
+              .filter(e => e.state !== 'ko')
+              .map(e => ({
+                x: e.x,
+                y: getOutdoorTerrainHeight(e.x, e.z, ARENA_RADIUS) + (e.isBoss ? 1.55 : 0.85),
+                z: e.z,
+              })),
+          });
+          if (steer.hasTarget) {
+            this.fppYaw += steer.yawDelta;
+            this.fppPitch = Math.max(-0.54, Math.min(0.7, this.fppPitch + steer.pitchDelta));
+          }
+        }
+      }
     }
 
     let rawX = 0;
@@ -2492,7 +2690,7 @@ export class DeepRockEngine {
         rawZ = snapped.y;
       }
       if (this.cameraMode === 'fpp' && Math.abs(gp.axes[2] || 0) > 0.18) {
-        this.fppYaw -= (gp.axes[2] || 0) * dt * 2.6;
+        this.fppYaw -= (gp.axes[2] || 0) * dt * 2.6 * (this.settings.aimSensitivity || 1);
       }
       if (gp.buttons[2]?.pressed || gp.buttons[5]?.pressed) this.throwFlare();
     }
@@ -2564,7 +2762,7 @@ export class DeepRockEngine {
     this.fppViewmodel.updateFlash(dt, this.weaponRecoil);
 
     // Realistic FPP viewmodel walk bob, look sway & kickback recoil
-    const walkBobAmt = mag > 0.01 && this.dashTimer <= 0 ? 1 : 0;
+    const walkBobAmt = this.settings.cameraBob && mag > 0.01 && this.dashTimer <= 0 ? 1 : 0;
     const bobX = Math.cos(this.playerWalkDist * 2.2) * 0.016 * walkBobAmt;
     const bobY = Math.abs(Math.sin(this.playerWalkDist * 2.2)) * 0.018 * walkBobAmt;
     this.fppViewmodel.weaponPivot.position.set(
@@ -2636,8 +2834,8 @@ export class DeepRockEngine {
       }
     }
 
-    // 4. Weapons
-    const shouldFire = this.autoFire || this.mouseDown || this.keys.has('Space');
+    // 4. Weapons (now includes touchFire when Auto-Fire is disabled)
+    const shouldFire = this.autoFire || this.mouseDown || this.touchFire || this.keys.has('Space');
     for (const w of this.weapons) {
       w.timer -= dt;
       if (shouldFire && w.timer <= 0) this.fireWeapon(w);
@@ -2797,7 +2995,15 @@ export class DeepRockEngine {
       e.rig.group.position.set(e.x, 0, e.z);
       e.rig.group.rotation.y = e.yaw;
       for (let l = 0; l < e.rig.legs.length; l++) {
-        e.rig.legs[l].rotation.x = Math.sin(e.walkDist * 4.5 + l * 1.4) * 0.42;
+        const phase = (l % 2 === 0 ? 1 : -1) * Math.sin(e.walkDist * 4.8 + l * 1.55);
+        e.rig.legs[l].rotation.x = phase * 0.36;
+      }
+      const jawSnap = e.state === 'windup' ? 0.38 : e.state === 'lunge' ? -0.14 : Math.sin(this.runTime * 7.5 + e.id) * 0.14 + 0.08;
+      e.rig.jawL.rotation.y = -jawSnap;
+      e.rig.jawR.rotation.y = jawSnap;
+      if (e.rig.glowSac) {
+        const pulse = 1 + Math.sin(this.runTime * 5.2 + e.id) * 0.07;
+        e.rig.glowSac.scale.set(1.18 * pulse, 0.92 * pulse, 1.28 * pulse);
       }
 
       e.hitFlash = Math.max(0, e.hitFlash - dt);
@@ -3029,19 +3235,23 @@ export class DeepRockEngine {
   private updateCamera(dt: number) {
     const shake = this.trauma * this.trauma * 0.42;
     if (this.cameraMode === 'fpp') {
-      if (this.camera.fov !== 72) {
-        this.camera.fov = 72;
+      const baseFov = Math.max(60, Math.min(110, this.settings.fov || 74));
+      const targetFov = this.adsActive ? Math.max(44, baseFov * 0.72) : baseFov;
+      const nextFov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 14));
+      if (Math.abs(this.camera.fov - nextFov) > 0.05) {
+        this.camera.fov = nextFov;
         this.camera.updateProjectionMatrix();
       }
       const dashHop = this.dashTimer > 0 ? Math.sin((this.dashTimer / 0.22) * Math.PI) * 0.58 : 0;
-      const headBob = Math.sin(this.playerWalkDist * 2.2) * 0.048;
-      const breathing = Math.sin(performance.now() * 0.0024) * 0.014;
+      const bobScale = this.settings.cameraBob ? 1 : 0;
+      const headBob = Math.sin(this.playerWalkDist * 2.2) * 0.048 * bobScale;
+      const breathing = Math.sin(performance.now() * 0.0024) * 0.014 * bobScale;
       // Subtle dynamic lean/roll tilt when strafing left or right
       const strafeInput =
         (this.keys.has('KeyD') ? 1 : 0) -
         (this.keys.has('KeyA') ? 1 : 0) +
         this.touchMove.x;
-      const targetRoll = -Math.max(-1, Math.min(1, strafeInput)) * 0.024;
+      const targetRoll = -Math.max(-1, Math.min(1, strafeInput)) * 0.024 * bobScale;
       const roll = THREE.MathUtils.lerp(this.camera.rotation.z, targetRoll, Math.min(1, dt * 8));
       const groundY = getOutdoorTerrainHeight(this.px, this.pz, ARENA_RADIUS);
       this.camera.position.set(
@@ -3220,7 +3430,25 @@ export class DeepRockEngine {
   }
 
   private afterDraw(cb: () => void) {
-    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const backend = this.renderer.backend as {
+      isWebGPUBackend?: boolean;
+      device?: GPUDevice;
+      gl?: WebGL2RenderingContext;
+    };
+
+    if (backend?.isWebGPUBackend && backend.device?.queue?.onSubmittedWorkDone) {
+      void backend.device.queue
+        .onSubmittedWorkDone()
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.disposed) return;
+          this.isTimeoutId = true;
+          this.frameId = window.setTimeout(cb, 80);
+        });
+      return;
+    }
+
+    const gl = backend?.gl ?? (this.renderer.getContext() as WebGL2RenderingContext | null);
     if (!gl || typeof gl.fenceSync !== 'function') {
       this.isTimeoutId = true;
       this.frameId = window.setTimeout(cb, 80);
@@ -3248,7 +3476,7 @@ export class DeepRockEngine {
   }
 
   private scheduleNextFrame() {
-    if (this.disposed) return;
+    if (this.disposed || !this.rendererReady) return;
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
     } else {
@@ -3258,7 +3486,7 @@ export class DeepRockEngine {
   }
 
   private tick = () => {
-    if (this.disposed) return;
+    if (this.disposed || !this.rendererReady) return;
     const now = performance.now();
 
     // Respect optional FPS cap (e.g. 30 / 60 / 120) on real GPUs
@@ -3285,8 +3513,8 @@ export class DeepRockEngine {
     }
 
     this.stepSimulation(dt);
-    if (this.composer && this.settings.fxQuality !== 'low') {
-      this.composer.render();
+    if (this.renderPipeline && this.settings.fxQuality !== 'low') {
+      this.renderPipeline.render();
     } else {
       this.renderer.render(this.scene, this.camera);
     }
@@ -3313,8 +3541,6 @@ export class DeepRockEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(this.computePixelRatio());
     this.renderer.setSize(w, h, false);
-    this.composer?.setSize(w, h);
-    this.bloomPass?.resolution.set(w, h);
   };
 
   public setOverlayOpen(open: boolean) {
@@ -3398,6 +3624,10 @@ export class DeepRockEngine {
 
   private handleMouseDown = (e: MouseEvent) => {
     if (this.screen !== 'playing' || e.target !== this.renderer.domElement) return;
+    if (e.button === 2) {
+      this.adsActive = true;
+      return;
+    }
     this.mouseDown = true;
     this.dragLooking = true;
     this.lastDragX = e.clientX;
@@ -3422,9 +3652,19 @@ export class DeepRockEngine {
     }
   };
 
-  private handleMouseUp = () => {
+  private handleMouseUp = (e: MouseEvent) => {
+    if (e.button === 2) {
+      this.adsActive = false;
+      return;
+    }
     this.mouseDown = false;
     this.dragLooking = false;
+  };
+
+  private handleContextMenu = (e: MouseEvent) => {
+    if (this.screen === 'playing' && e.target === this.renderer.domElement) {
+      e.preventDefault();
+    }
   };
 
   private handlePointerLockChange = () => {
@@ -3439,6 +3679,7 @@ export class DeepRockEngine {
     window.addEventListener('mousedown', this.handleMouseDown);
     window.addEventListener('mousemove', this.handleMouseMove);
     window.addEventListener('mouseup', this.handleMouseUp);
+    window.addEventListener('contextmenu', this.handleContextMenu);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('visibilitychange', this.handleBlur);
   }
@@ -3455,6 +3696,7 @@ export class DeepRockEngine {
     window.removeEventListener('mousedown', this.handleMouseDown);
     window.removeEventListener('mousemove', this.handleMouseMove);
     window.removeEventListener('mouseup', this.handleMouseUp);
+    window.removeEventListener('contextmenu', this.handleContextMenu);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('visibilitychange', this.handleBlur);
 
@@ -3467,8 +3709,11 @@ export class DeepRockEngine {
     this.armorMaps.dispose();
     this.chitinMaps.dispose();
     this.fxPack.dispose();
-    this.envRT.dispose();
-    this.renderer.dispose();
+    this.renderPipeline?.dispose();
+    this.envRT?.dispose();
+    if (this.rendererReady) {
+      void this.renderer.dispose();
+    }
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }

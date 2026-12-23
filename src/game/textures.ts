@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import type { BiomeDef } from './types';
 
 export interface PbrTextureSet {
@@ -366,8 +366,14 @@ export function createBrushedArmorMaps(anisotropy: number, size = 256): { normal
   };
 }
 
-export function createChitinMaps(anisotropy: number, size = 256): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture; dispose: () => void } {
+export function createChitinMaps(anisotropy: number, size = 256): PbrTextureSet {
   const heights = new Float32Array(size * size);
+  const cCanvas = document.createElement('canvas');
+  cCanvas.width = size;
+  cCanvas.height = size;
+  const cCtx = cCanvas.getContext('2d')!;
+  const cImg = cCtx.createImageData(size, size);
+
   const rCanvas = document.createElement('canvas');
   rCanvas.width = size;
   rCanvas.height = size;
@@ -378,28 +384,48 @@ export function createChitinMaps(anisotropy: number, size = 256): { normalMap: T
     const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
-      // Organic segmented striations + micro pores
-      const rib = Math.sin(v * Math.PI * 16 + tileableFbm(u, v, 4, 2, 505) * 2.1) * 0.5 + 0.5;
-      const pores = tileableFbm(u, v, 14, 3, 521);
-      const h = rib * 0.65 + pores * 0.35;
+      // Organic chitin mottling + subtle plate relief (no stark mirror stripes)
+      const warp = tileableFbm(u, v, 4, 2, 505) * 0.14;
+      const rib = Math.sin((v + warp) * Math.PI * 4) * 0.5 + 0.5;
+      const pores = tileableFbm(u, v, 12, 3, 521);
+      const speck = tileableNoise(u, v, 24, 577);
+      const h = rib * 0.18 + pores * 0.58 + speck * 0.24;
       heights[y * size + x] = h;
-      const roughVal = Math.max(0.16, Math.min(0.75, 0.24 + (1 - rib) * 0.36 + (pores - 0.5) * 0.14));
+
+      // Subtle organic mottled chitin albedo
+      const lum = Math.max(0.76, Math.min(0.96, 0.85 + (pores - 0.5) * 0.14 + (speck - 0.5) * 0.08));
+      const cr = Math.round(Math.min(255, lum * 255));
+      const cg = Math.round(Math.min(255, lum * 246));
+      const cb = Math.round(Math.min(255, lum * 236));
+
+      // Matte-satin organic carapace roughness
+      const roughVal = Math.max(0.46, Math.min(0.88, 0.62 + (1 - rib) * 0.14 + (pores - 0.5) * 0.14));
       const rb = Math.round(roughVal * 255);
+
       const idx = (y * size + x) * 4;
+      cImg.data[idx] = cr;
+      cImg.data[idx + 1] = cg;
+      cImg.data[idx + 2] = cb;
+      cImg.data[idx + 3] = 255;
+
       rImg.data[idx] = rb;
       rImg.data[idx + 1] = rb;
       rImg.data[idx + 2] = rb;
       rImg.data[idx + 3] = 255;
     }
   }
+  cCtx.putImageData(cImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
-  const nCanvas = heightToNormalCanvas(heights, size, 3.0);
+  const nCanvas = heightToNormalCanvas(heights, size, 1.15);
+  const map = configureTexture(cCanvas, true, anisotropy, 2, 2);
   const normalMap = configureTexture(nCanvas, false, anisotropy, 2, 2);
   const roughnessMap = configureTexture(rCanvas, false, anisotropy, 2, 2);
   return {
+    map,
     normalMap,
     roughnessMap,
     dispose: () => {
+      map.dispose();
       normalMap.dispose();
       roughnessMap.dispose();
     },

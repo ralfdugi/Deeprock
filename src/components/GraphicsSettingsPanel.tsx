@@ -1,6 +1,6 @@
 import React from 'react';
 import { RESOLUTION_PRESETS } from '../game/data';
-import type { FxQuality, GameSettings, ShadowMapSize, TouchAnalogMode } from '../game/types';
+import type { FxQuality, GameSettings, RenderBackendMode, ShadowMapSize, TouchAnalogMode } from '../game/types';
 
 interface GraphicsSettingsPanelProps {
   settings: GameSettings;
@@ -39,6 +39,23 @@ export const GraphicsSettingsPanel: React.FC<GraphicsSettingsPanelProps> = ({
         <h3 className="font-display text-sm font-bold uppercase tracking-widest text-amber-300">
           Wydajność i Rozdzielczość
         </h3>
+
+        <label className="flex items-center justify-between gap-3">
+          <div>
+            <span className="text-stone-300">Silnik renderowania (WebGPU / WebGL2)</span>
+            <div className="text-[10px] text-stone-400">
+              WebGPU przyspiesza GPU na POCO F9 Ultra i Steam Deck (wymaga odświeżenia)
+            </div>
+          </div>
+          <select
+            value={settings.renderBackend}
+            onChange={e => onUpdate({ renderBackend: e.target.value as RenderBackendMode })}
+            className="bg-stone-900 border border-stone-600 rounded px-2 py-1 text-stone-100 shrink-0"
+          >
+            <option value="auto">Auto (WebGPU + WebGL2)</option>
+            <option value="webgl">WebGL2 (Kompatybilność TV)</option>
+          </select>
+        </label>
 
         <label className="flex items-center justify-between gap-3">
           <span className="text-stone-300">Preset rozdzielczości</span>

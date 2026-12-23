@@ -103,7 +103,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 }}
                 className="drg-btn-secondary px-3.5 py-2.5 rounded-md font-display text-base font-bold tracking-wide uppercase cursor-pointer whitespace-nowrap"
               >
-                Grafika
+                Ustawienia
               </button>
               <button
                 type="button"

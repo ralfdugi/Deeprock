@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import type { BiomeDef, DwarfClassDef, EnemyKind, WeaponArch } from './types';
 import {
   createBeveledProfile,
@@ -12,6 +12,7 @@ import {
 export interface SharedMaterialMaps {
   armorNormal: THREE.CanvasTexture;
   armorRoughness: THREE.CanvasTexture;
+  chitinMap: THREE.CanvasTexture;
   chitinNormal: THREE.CanvasTexture;
   chitinRoughness: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
@@ -47,13 +48,16 @@ export interface EnemyRig {
   group: THREE.Group;
   body: THREE.Group;
   legs: THREE.Object3D[];
+  jawL: THREE.Object3D;
+  jawR: THREE.Object3D;
   glowSac?: THREE.Mesh;
-  shieldCrest?: THREE.Mesh;
+  shieldCrest?: THREE.Group;
   telegraphRing: THREE.Mesh;
   telegraphMat: THREE.MeshBasicMaterial;
   shellMesh: THREE.Mesh;
   abdomenMesh: THREE.Mesh;
   headMesh: THREE.Mesh;
+  tintMeshes: THREE.Mesh[];
   baseScale: number;
   setTintState: (state: 'normal' | 'flash' | 'chill' | 'burn') => void;
 }
@@ -62,21 +66,29 @@ export interface EnemyAssetCache {
   shadowGeo: THREE.BufferGeometry;
   shadowMat: THREE.MeshBasicMaterial;
   abdomenGeo: THREE.BufferGeometry;
-  carapaceGeo: THREE.BufferGeometry;
-  headGeo: THREE.BufferGeometry;
+  thoraxPlateGeo: THREE.BufferGeometry;
+  rearPlateGeo: THREE.BufferGeometry;
+  browGeo: THREE.BufferGeometry;
+  mawGeo: THREE.BufferGeometry;
+  mandibleGeo: THREE.BufferGeometry;
   fangGeo: THREE.BufferGeometry;
-  eyeGeo: THREE.BufferGeometry;
   sacGeo: THREE.BufferGeometry;
-  crestGeo: THREE.BufferGeometry;
-  legGeo: THREE.BufferGeometry;
+  sacRibGeo: THREE.BufferGeometry;
+  sacRibLeftGeo: THREE.BufferGeometry;
+  guardShieldGeo: THREE.BufferGeometry;
+  femurGeo: THREE.BufferGeometry;
+  tibiaGeo: THREE.BufferGeometry;
+  spineGeo: THREE.BufferGeometry;
   hornGeo: THREE.BufferGeometry;
+  hornLeftGeo: THREE.BufferGeometry;
   ringGeoByKind: Record<EnemyKind | 'boss', THREE.BufferGeometry>;
   shellMatByKind: Record<EnemyKind | 'boss', THREE.MeshStandardMaterial>;
   underMatByKind: Record<EnemyKind | 'boss', THREE.MeshStandardMaterial>;
-  eyeMatByKind: Record<EnemyKind | 'boss', THREE.MeshStandardMaterial>;
+  boneMatByKind: Record<EnemyKind | 'boss', THREE.MeshStandardMaterial>;
+  mawMatByKind: Record<EnemyKind | 'boss', THREE.MeshStandardMaterial>;
   sacMat: THREE.MeshStandardMaterial;
   bossSacMat: THREE.MeshStandardMaterial;
-  crestMat: THREE.MeshStandardMaterial;
+  guardTrimMat: THREE.MeshStandardMaterial;
   flashMat: THREE.MeshBasicMaterial;
   chillMat: THREE.MeshStandardMaterial;
   burnMat: THREE.MeshStandardMaterial;
@@ -84,68 +96,288 @@ export interface EnemyAssetCache {
 }
 
 export function createEnemyAssetCache(maps: SharedMaterialMaps): EnemyAssetCache {
-  // Curved scythe mandible / fang using TubeGeometry along organic arc
+  // 1. Segmented fleshy Glyphid abdomen (LatheGeometry with organic segment ridges along Z)
+  const abdPts = [
+    new THREE.Vector2(0.001, -0.72),
+    new THREE.Vector2(0.16, -0.62),
+    new THREE.Vector2(0.32, -0.44),
+    new THREE.Vector2(0.28, -0.34),
+    new THREE.Vector2(0.39, -0.18),
+    new THREE.Vector2(0.34, -0.05),
+    new THREE.Vector2(0.41, 0.12),
+    new THREE.Vector2(0.33, 0.30),
+    new THREE.Vector2(0.20, 0.44),
+    new THREE.Vector2(0.001, 0.50),
+  ];
+  const abdomenGeo = new THREE.LatheGeometry(abdPts, 16);
+  abdomenGeo.rotateX(Math.PI / 2);
+
+  // 2. Faceted beveled dorsal thorax armor shell (wide hunched DRG Glyphid shoulders)
+  const thoraxShape = new THREE.Shape();
+  thoraxShape.moveTo(0, 0.46);
+  thoraxShape.lineTo(0.42, 0.24);
+  thoraxShape.lineTo(0.52, -0.10);
+  thoraxShape.lineTo(0.36, -0.36);
+  thoraxShape.lineTo(0, -0.42);
+  thoraxShape.lineTo(-0.36, -0.36);
+  thoraxShape.lineTo(-0.52, -0.10);
+  thoraxShape.lineTo(-0.42, 0.24);
+  thoraxShape.closePath();
+  const thoraxPlateGeo = new THREE.ExtrudeGeometry(thoraxShape, {
+    depth: 0.22,
+    bevelEnabled: true,
+    bevelThickness: 0.11,
+    bevelSize: 0.08,
+    bevelSegments: 2,
+  });
+  thoraxPlateGeo.rotateX(Math.PI / 2);
+  thoraxPlateGeo.computeVertexNormals();
+
+  // 3. Secondary stepped rear carapace plate overlapping abdomen
+  const rearShape = new THREE.Shape();
+  rearShape.moveTo(0, 0.34);
+  rearShape.lineTo(0.34, 0.14);
+  rearShape.lineTo(0.38, -0.22);
+  rearShape.lineTo(0.18, -0.44);
+  rearShape.lineTo(-0.18, -0.44);
+  rearShape.lineTo(-0.38, -0.22);
+  rearShape.lineTo(-0.34, 0.14);
+  rearShape.closePath();
+  const rearPlateGeo = new THREE.ExtrudeGeometry(rearShape, {
+    depth: 0.16,
+    bevelEnabled: true,
+    bevelThickness: 0.09,
+    bevelSize: 0.06,
+    bevelSegments: 2,
+  });
+  rearPlateGeo.rotateX(Math.PI / 2);
+  rearPlateGeo.computeVertexNormals();
+
+  // 4. Heavy eyeless overhanging Glyphid armored brow hood
+  const browShape = new THREE.Shape();
+  browShape.moveTo(0, 0.34);
+  browShape.lineTo(0.28, 0.12);
+  browShape.lineTo(0.32, -0.16);
+  browShape.lineTo(0.16, -0.28);
+  browShape.lineTo(-0.16, -0.28);
+  browShape.lineTo(-0.32, -0.16);
+  browShape.lineTo(-0.28, 0.12);
+  browShape.closePath();
+  const browGeo = new THREE.ExtrudeGeometry(browShape, {
+    depth: 0.14,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.06,
+    bevelSegments: 2,
+  });
+  browGeo.rotateX(Math.PI / 2 + 0.24);
+  browGeo.computeVertexNormals();
+
+  // 5. Recessed inner mouth cavity under brow
+  const mawGeo = new THREE.SphereGeometry(0.19, 12, 8);
+  mawGeo.scale(1.15, 0.65, 0.9);
+
+  // 6. Iconic jagged serrated DRG Glyphid scythe mandible (centered on Y, curving inward toward -X)
+  const mandShape = new THREE.Shape();
+  mandShape.moveTo(0, 0);
+  mandShape.lineTo(0.11, 0.06);
+  mandShape.lineTo(0.14, 0.25);
+  mandShape.lineTo(0.05, 0.44);
+  mandShape.lineTo(-0.15, 0.56);
+  mandShape.lineTo(-0.08, 0.39);
+  mandShape.lineTo(-0.13, 0.33); // Inner serration tooth 1
+  mandShape.lineTo(-0.04, 0.28);
+  mandShape.lineTo(-0.09, 0.19); // Inner serration tooth 2
+  mandShape.lineTo(-0.01, 0.13);
+  mandShape.lineTo(-0.03, 0.02);
+  mandShape.closePath();
+  const mandibleGeo = new THREE.ExtrudeGeometry(mandShape, {
+    depth: 0.065,
+    bevelEnabled: true,
+    bevelThickness: 0.022,
+    bevelSize: 0.02,
+    bevelSegments: 2,
+  });
+  mandibleGeo.translate(0, 0, -0.0325);
+  mandibleGeo.rotateX(Math.PI / 2);
+  mandibleGeo.computeVertexNormals();
+
+  // 7. Inner curved mouth fangs
   const fangCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0.08, -0.02, 0.14),
-    new THREE.Vector3(0.03, -0.05, 0.3),
-    new THREE.Vector3(-0.07, -0.03, 0.38),
+    new THREE.Vector3(0.04, -0.02, 0.12),
+    new THREE.Vector3(-0.04, -0.05, 0.24),
   ]);
-  const fangGeo = new THREE.TubeGeometry(fangCurve, 10, 0.042, 7, false);
+  const fangGeo = new THREE.TubeGeometry(fangCurve, 8, 0.032, 6, false);
+
+  // 8. Chunky high-kneed angular 2-segment arachnid leg (Femur rising high + spiked knee + heavy Tibia claw)
+  const femurShape = new THREE.Shape();
+  femurShape.moveTo(-0.05, -0.05);
+  femurShape.lineTo(0.36, 0.36);
+  femurShape.lineTo(0.46, 0.56); // High pointed chitin knee spur
+  femurShape.lineTo(0.42, 0.31);
+  femurShape.lineTo(0.06, -0.08);
+  femurShape.closePath();
+  const femurGeo = new THREE.ExtrudeGeometry(femurShape, {
+    depth: 0.085,
+    bevelEnabled: true,
+    bevelThickness: 0.026,
+    bevelSize: 0.024,
+    bevelSegments: 2,
+  });
+  femurGeo.translate(0, 0, -0.0425);
+  femurGeo.computeVertexNormals();
+
+  const tibiaShape = new THREE.Shape();
+  tibiaShape.moveTo(0.34, 0.40);
+  tibiaShape.lineTo(0.44, 0.44);
+  tibiaShape.lineTo(0.64, -0.06);
+  tibiaShape.lineTo(0.72, -0.56); // Heavy ground-planted talon claw at y=0
+  tibiaShape.lineTo(0.62, -0.54);
+  tibiaShape.lineTo(0.50, -0.04);
+  tibiaShape.closePath();
+  const tibiaGeo = new THREE.ExtrudeGeometry(tibiaShape, {
+    depth: 0.058,
+    bevelEnabled: true,
+    bevelThickness: 0.018,
+    bevelSize: 0.015,
+    bevelSegments: 2,
+  });
+  tibiaGeo.translate(0, 0, -0.029);
+  tibiaGeo.computeVertexNormals();
+
+  // 9. Jagged dorsal ridge spine fin
+  const spineShape = new THREE.Shape();
+  spineShape.moveTo(-0.09, 0);
+  spineShape.lineTo(0.09, 0);
+  spineShape.lineTo(0.02, 0.25);
+  spineShape.lineTo(-0.13, 0.32);
+  spineShape.closePath();
+  const spineGeo = new THREE.ExtrudeGeometry(spineShape, {
+    depth: 0.048,
+    bevelEnabled: true,
+    bevelThickness: 0.016,
+    bevelSize: 0.012,
+    bevelSegments: 1,
+  });
+  spineGeo.translate(0, 0, -0.024);
+  spineGeo.rotateY(Math.PI / 2);
+  spineGeo.computeVertexNormals();
+
+  // 10. Guard armored front riot-shield gauntlet forearm
+  const shieldShape = new THREE.Shape();
+  shieldShape.moveTo(-0.22, -0.34);
+  shieldShape.lineTo(0.18, -0.36);
+  shieldShape.lineTo(0.28, -0.04);
+  shieldShape.lineTo(0.22, 0.32);
+  shieldShape.lineTo(0.0, 0.42);
+  shieldShape.lineTo(-0.22, 0.28);
+  shieldShape.lineTo(-0.26, -0.06);
+  shieldShape.closePath();
+  const guardShieldGeo = new THREE.ExtrudeGeometry(shieldShape, {
+    depth: 0.14,
+    bevelEnabled: true,
+    bevelThickness: 0.045,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+  });
+  guardShieldGeo.translate(0, 0, -0.07);
+  guardShieldGeo.computeVertexNormals();
+
+  // 11. Praetorian & Dreadnought bulbous glowing abdomen sac + symmetric curved rib arches
+  const sacGeo = new THREE.SphereGeometry(0.45, 16, 12);
+  const ribCurveR = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.04, 0.18, 0.24),
+    new THREE.Vector3(0.38, 0.26, 0.02),
+    new THREE.Vector3(0.36, 0.04, -0.28),
+    new THREE.Vector3(0.20, -0.14, -0.44),
+  ]);
+  const ribCurveL = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.04, 0.18, 0.24),
+    new THREE.Vector3(-0.38, 0.26, 0.02),
+    new THREE.Vector3(-0.36, 0.04, -0.28),
+    new THREE.Vector3(-0.20, -0.14, -0.44),
+  ]);
+  const sacRibGeo = new THREE.TubeGeometry(ribCurveR, 12, 0.07, 7, false);
+  const sacRibLeftGeo = new THREE.TubeGeometry(ribCurveL, 12, 0.07, 7, false);
+
+  // 12. Dreadnought boss symmetric sweeping brow horns
+  const hornCurveR = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.16, 0.20, 0.24),
+    new THREE.Vector3(0.04, 0.34, 0.56),
+  ]);
+  const hornCurveL = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(-0.16, 0.20, 0.24),
+    new THREE.Vector3(-0.04, 0.34, 0.56),
+  ]);
+  const hornGeo = new THREE.TubeGeometry(hornCurveR, 10, 0.08, 8, false);
+  const hornLeftGeo = new THREE.TubeGeometry(hornCurveL, 10, 0.08, 8, false);
 
   const ringGeoByKind = {
-    grunt: new THREE.RingGeometry(0.75, 1.0, 24),
-    guard: new THREE.RingGeometry(0.98, 1.28, 24),
-    praetorian: new THREE.RingGeometry(1.32, 1.72, 28),
-    boss: new THREE.RingGeometry(2.05, 2.55, 32),
+    grunt: new THREE.RingGeometry(0.78, 1.04, 24),
+    guard: new THREE.RingGeometry(1.0, 1.32, 24),
+    praetorian: new THREE.RingGeometry(1.36, 1.78, 28),
+    boss: new THREE.RingGeometry(2.1, 2.65, 32),
   };
 
-  // Glistening wet clearcoat alien chitin (catches warm amber & cyan HDR reflections!)
+  // Gritty organic Hoxxes carapace (mottled chitin albedo + micro-grain normal + matte-satin roughness)
   const makeShell = (color: number) =>
-    new THREE.MeshPhysicalMaterial({
-      color,
-      metalness: 0.28,
-      roughness: 0.3,
-      clearcoat: 0.88,
-      clearcoatRoughness: 0.16,
-      normalMap: maps.chitinNormal,
-      roughnessMap: maps.chitinRoughness,
-    });
-  const makeUnder = (color: number) =>
-    new THREE.MeshPhysicalMaterial({
-      color,
-      metalness: 0.1,
-      roughness: 0.56,
-      clearcoat: 0.45,
-      clearcoatRoughness: 0.32,
-      normalMap: maps.chitinNormal,
-    });
-  const makeEye = (color: number) =>
     new THREE.MeshStandardMaterial({
       color,
-      emissive: color,
-      emissiveIntensity: 2.2,
-      roughness: 0.12,
-      metalness: 0.1,
+      map: maps.chitinMap,
+      normalMap: maps.chitinNormal,
+      roughnessMap: maps.chitinRoughness,
+      metalness: 0.06,
+      roughness: 0.64,
+    });
+  const makeUnder = (color: number) =>
+    new THREE.MeshStandardMaterial({
+      color,
+      map: maps.chitinMap,
+      normalMap: maps.chitinNormal,
+      metalness: 0.02,
+      roughness: 0.80,
+    });
+  const makeBone = (color: number) =>
+    new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.54,
+      metalness: 0.06,
+    });
+  const makeMaw = (glowHex: number) =>
+    new THREE.MeshStandardMaterial({
+      color: 0x1c0a08,
+      emissive: glowHex,
+      emissiveIntensity: 1.25,
+      roughness: 0.35,
+      metalness: 0.05,
     });
 
   const shellMatByKind = {
-    grunt: makeShell(0x612d20),
-    guard: makeShell(0x3a284a),
-    praetorian: makeShell(0x283f22),
-    boss: makeShell(0x47161e),
+    grunt: makeShell(0x522b20),
+    guard: makeShell(0x3a324a),
+    praetorian: makeShell(0x2b3f23),
+    boss: makeShell(0x42141b),
   };
   const underMatByKind = {
-    grunt: makeUnder(0x9a5438),
-    guard: makeUnder(0x6b4e80),
-    praetorian: makeUnder(0x4b7430),
-    boss: makeUnder(0x8a2c2c),
+    grunt: makeUnder(0xc28464),
+    guard: makeUnder(0x7c6a91),
+    praetorian: makeUnder(0x647d4b),
+    boss: makeUnder(0x94322b),
   };
-  const eyeMatByKind = {
-    grunt: makeEye(0xff7235),
-    guard: makeEye(0xffad2b),
-    praetorian: makeEye(0x9dff45),
-    boss: makeEye(0xff3058),
+  const boneMatByKind = {
+    grunt: makeBone(0xb59b78),
+    guard: makeBone(0x88799e),
+    praetorian: makeBone(0x99a66d),
+    boss: makeBone(0xc4825c),
+  };
+  const mawMatByKind = {
+    grunt: makeMaw(0xff4c24),
+    guard: makeMaw(0xff9b21),
+    praetorian: makeMaw(0x7bff2b),
+    boss: makeMaw(0xff381c),
   };
 
   const shadowGeo = new THREE.CircleGeometry(1, 20);
@@ -156,89 +388,26 @@ export function createEnemyAssetCache(maps: SharedMaterialMaps): EnemyAssetCache
     depthWrite: false,
   });
 
-  // Sculpted organic tapered segmented abdomen (LatheGeometry — zero boxy primitives!)
-  const abdPts = [
-    new THREE.Vector2(0.001, -0.58),
-    new THREE.Vector2(0.18, -0.46),
-    new THREE.Vector2(0.36, -0.22),
-    new THREE.Vector2(0.42, 0.04),
-    new THREE.Vector2(0.34, 0.28),
-    new THREE.Vector2(0.18, 0.44),
-    new THREE.Vector2(0.001, 0.48),
-  ];
-  const abdomenGeo = new THREE.LatheGeometry(abdPts, 16);
-  abdomenGeo.rotateX(Math.PI / 2);
-
-  // Armored sloped alien thorax carapace (LatheGeometry shell)
-  const capPts = [
-    new THREE.Vector2(0.001, -0.44),
-    new THREE.Vector2(0.34, -0.36),
-    new THREE.Vector2(0.46, -0.1),
-    new THREE.Vector2(0.44, 0.18),
-    new THREE.Vector2(0.3, 0.38),
-    new THREE.Vector2(0.001, 0.44),
-  ];
-  const carapaceGeo = new THREE.LatheGeometry(capPts, 16);
-  carapaceGeo.rotateX(Math.PI / 2);
-
-  // Sculpted organic browed head (high-segment displaced sphere, NOT BoxGeometry!)
-  const headGeo = new THREE.SphereGeometry(0.24, 14, 10);
-  headGeo.scale(1.18, 0.72, 1.05);
-
-  const eyeGeo = new THREE.SphereGeometry(0.058, 10, 8);
-  const sacGeo = new THREE.SphereGeometry(0.38, 14, 12);
-
-  // Curved armored crest shield for Guards
-  const crestGeo = createBeveledProfile(
-    [
-      [-0.22, -0.22],
-      [0.24, -0.16],
-      [0.34, 0.12],
-      [0.18, 0.34],
-      [-0.14, 0.28],
-    ],
-    0.72,
-    0.04,
-    3,
-  );
-
-  // Articulated 3-segment curved arachnid leg (TubeGeometry — real spider silhouette!)
-  const legCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0.24, 0.26, 0.04),
-    new THREE.Vector3(0.5, -0.05, 0.08),
-    new THREE.Vector3(0.62, -0.46, 0.1),
-  ]);
-  const legGeo = new THREE.TubeGeometry(legCurve, 12, 0.048, 7, false);
-
-  // Curved Dreadnought boss horn
-  const hornCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0.12, 0.24, 0.16),
-    new THREE.Vector3(0.04, 0.48, 0.38),
-  ]);
-  const hornGeo = new THREE.TubeGeometry(hornCurve, 10, 0.068, 8, false);
-
   const sacMat = new THREE.MeshPhysicalMaterial({
-    color: 0x6dff4f,
-    emissive: 0x3ce828,
-    emissiveIntensity: 1.75,
-    roughness: 0.16,
-    clearcoat: 1.0,
+    color: 0x76ff2b,
+    emissive: 0x4ee818,
+    emissiveIntensity: 1.85,
+    roughness: 0.18,
+    clearcoat: 0.9,
   });
   const bossSacMat = new THREE.MeshPhysicalMaterial({
-    color: 0xff5e2b,
-    emissive: 0xff3b14,
-    emissiveIntensity: 2.1,
-    roughness: 0.16,
-    clearcoat: 1.0,
+    color: 0xff6b1c,
+    emissive: 0xff420e,
+    emissiveIntensity: 2.2,
+    roughness: 0.18,
+    clearcoat: 0.9,
   });
-  const crestMat = new THREE.MeshPhysicalMaterial({
-    color: 0x8f79a3,
-    metalness: 0.42,
-    roughness: 0.3,
-    clearcoat: 0.72,
+  const guardTrimMat = new THREE.MeshStandardMaterial({
+    color: 0x7e6f94,
+    map: maps.chitinMap,
     normalMap: maps.chitinNormal,
+    metalness: 0.24,
+    roughness: 0.42,
   });
   const flashMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const chillMat = new THREE.MeshPhysicalMaterial({
@@ -259,21 +428,29 @@ export function createEnemyAssetCache(maps: SharedMaterialMaps): EnemyAssetCache
     shadowGeo,
     shadowMat,
     abdomenGeo,
-    carapaceGeo,
-    headGeo,
+    thoraxPlateGeo,
+    rearPlateGeo,
+    browGeo,
+    mawGeo,
+    mandibleGeo,
     fangGeo,
-    eyeGeo,
     sacGeo,
-    crestGeo,
-    legGeo,
+    sacRibGeo,
+    sacRibLeftGeo,
+    guardShieldGeo,
+    femurGeo,
+    tibiaGeo,
+    spineGeo,
     hornGeo,
+    hornLeftGeo,
     ringGeoByKind,
     shellMatByKind,
     underMatByKind,
-    eyeMatByKind,
+    boneMatByKind,
+    mawMatByKind,
     sacMat,
     bossSacMat,
-    crestMat,
+    guardTrimMat,
     flashMat,
     chillMat,
     burnMat,
@@ -281,21 +458,29 @@ export function createEnemyAssetCache(maps: SharedMaterialMaps): EnemyAssetCache
       shadowGeo.dispose();
       shadowMat.dispose();
       abdomenGeo.dispose();
-      carapaceGeo.dispose();
-      headGeo.dispose();
+      thoraxPlateGeo.dispose();
+      rearPlateGeo.dispose();
+      browGeo.dispose();
+      mawGeo.dispose();
+      mandibleGeo.dispose();
       fangGeo.dispose();
-      eyeGeo.dispose();
       sacGeo.dispose();
-      crestGeo.dispose();
-      legGeo.dispose();
+      sacRibGeo.dispose();
+      sacRibLeftGeo.dispose();
+      guardShieldGeo.dispose();
+      femurGeo.dispose();
+      tibiaGeo.dispose();
+      spineGeo.dispose();
       hornGeo.dispose();
+      hornLeftGeo.dispose();
       Object.values(ringGeoByKind).forEach(g => g.dispose());
       Object.values(shellMatByKind).forEach(m => m.dispose());
       Object.values(underMatByKind).forEach(m => m.dispose());
-      Object.values(eyeMatByKind).forEach(m => m.dispose());
+      Object.values(boneMatByKind).forEach(m => m.dispose());
+      Object.values(mawMatByKind).forEach(m => m.dispose());
       sacMat.dispose();
       bossSacMat.dispose();
-      crestMat.dispose();
+      guardTrimMat.dispose();
       flashMat.dispose();
       chillMat.dispose();
       burnMat.dispose();
@@ -767,16 +952,15 @@ export function createEnemyModelPooled(
   const key = isBoss ? 'boss' : kind;
   const isPraet = kind === 'praetorian' || isBoss;
   const isGuard = kind === 'guard';
-  const baseScale = isBoss ? 2.35 : kind === 'praetorian' ? 1.55 : isGuard ? 1.15 : 0.88;
+  const baseScale = isBoss ? 2.35 : kind === 'praetorian' ? 1.55 : isGuard ? 1.15 : 0.92;
 
   const group = new THREE.Group();
   const shadow = new THREE.Mesh(cache.shadowGeo, cache.shadowMat);
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.018;
-  shadow.scale.setScalar(isBoss ? 2.4 : isPraet ? 1.55 : isGuard ? 1.05 : 0.78);
+  shadow.scale.setScalar(isBoss ? 2.55 : isPraet ? 1.65 : isGuard ? 1.12 : 0.86);
   group.add(shadow);
 
-  // Per-enemy lightweight BasicMaterial only for opacity telegraph pulse
   const telegraphMat = new THREE.MeshBasicMaterial({
     color: isBoss ? 0xff3b30 : isPraet ? 0x6dff4f : 0xff5e2c,
     transparent: true,
@@ -795,79 +979,160 @@ export function createEnemyModelPooled(
 
   const baseShellMat = cache.shellMatByKind[key];
   const baseUnderMat = cache.underMatByKind[key];
-  const eyeMat = cache.eyeMatByKind[key];
+  const baseBoneMat = cache.boneMatByKind[key];
+  const mawMat = cache.mawMatByKind[key];
+  const shellSwapMeshes: THREE.Mesh[] = [];
+  const underSwapMeshes: THREE.Mesh[] = [];
 
+  // Fleshy segmented underbody & tilted rear abdomen
   const abdomenMesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material> = new THREE.Mesh(cache.abdomenGeo, baseUnderMat);
-  abdomenMesh.scale.set(0.95, 0.72, 1.32);
-  abdomenMesh.position.set(0, 0.52, -0.35);
+  abdomenMesh.scale.set(1.10, 0.80, 1.24);
+  abdomenMesh.position.set(0, 0.54, -0.26);
+  abdomenMesh.rotation.x = 0.14;
   body.add(abdomenMesh);
+  underSwapMeshes.push(abdomenMesh);
 
-  const shellMesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material> = new THREE.Mesh(cache.carapaceGeo, baseShellMat);
-  shellMesh.scale.set(1.12, 0.68, 1.15);
-  shellMesh.position.set(0, 0.62, 0.22);
+  // Heavy hunched dorsal shoulder carapace plate hugging the torso
+  const shellMesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material> = new THREE.Mesh(cache.thoraxPlateGeo, baseShellMat);
+  shellMesh.scale.set(1.24, 0.90, 1.18);
+  shellMesh.position.set(0, 0.72, 0.20);
+  shellMesh.rotation.x = 0.10;
   shellMesh.castShadow = isBoss || isPraet;
   body.add(shellMesh);
+  shellSwapMeshes.push(shellMesh);
 
-  const headMesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material> = new THREE.Mesh(cache.headGeo, baseShellMat);
-  headMesh.position.set(0, 0.52, 0.68);
+  // Stepped overlapping rear carapace plate
+  const rearPlate = new THREE.Mesh(cache.rearPlateGeo, baseShellMat);
+  rearPlate.scale.set(1.14, 0.86, 1.08);
+  rearPlate.position.set(0, 0.75, -0.26);
+  rearPlate.rotation.x = -0.14;
+  rearPlate.castShadow = isBoss || isPraet;
+  body.add(rearPlate);
+  shellSwapMeshes.push(rearPlate);
+
+  // Eyeless overhanging armored Glyphid brow shield (NO cartoon eyes!)
+  const headMesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material> = new THREE.Mesh(cache.browGeo, baseShellMat);
+  headMesh.position.set(0, 0.64, 0.62);
+  headMesh.scale.set(1.12, 0.95, 1.06);
   body.add(headMesh);
+  shellSwapMeshes.push(headMesh);
 
-  const fangL = new THREE.Mesh(cache.fangGeo, baseUnderMat);
-  fangL.position.set(-0.18, 0.45, 0.94);
-  fangL.rotation.y = 0.28;
-  const fangR = new THREE.Mesh(cache.fangGeo, baseUnderMat);
-  fangR.position.set(0.18, 0.45, 0.94);
-  fangR.rotation.y = -0.28;
-  body.add(fangL, fangR);
+  // Dark recessed glowing throat / maw under overhanging brow
+  const maw = new THREE.Mesh(cache.mawGeo, mawMat);
+  maw.position.set(0, 0.44, 0.70);
+  body.add(maw);
 
-  const eyeL = new THREE.Mesh(cache.eyeGeo, eyeMat);
-  eyeL.position.set(-0.14, 0.6, 0.85);
-  const eyeR = new THREE.Mesh(cache.eyeGeo, eyeMat);
-  eyeR.position.set(0.14, 0.6, 0.85);
-  body.add(eyeL, eyeR);
+  // Twin articulated serrated DRG scythe mandibles curving INWARD toward the maw
+  const jawL = new THREE.Group();
+  jawL.position.set(-0.24, 0.44, 0.72);
+  const mandL = new THREE.Mesh(cache.mandibleGeo, baseBoneMat);
+  mandL.rotation.z = Math.PI;
+  mandL.rotation.y = 0.14;
+  const toothL = new THREE.Mesh(cache.fangGeo, baseBoneMat);
+  toothL.position.set(0.06, -0.02, 0.08);
+  toothL.rotation.y = -0.22;
+  jawL.add(mandL, toothL);
+
+  const jawR = new THREE.Group();
+  jawR.position.set(0.24, 0.44, 0.72);
+  const mandR = new THREE.Mesh(cache.mandibleGeo, baseBoneMat);
+  mandR.rotation.y = -0.14;
+  const toothR = new THREE.Mesh(cache.fangGeo, baseBoneMat);
+  toothR.position.set(-0.06, -0.02, 0.08);
+  toothR.rotation.y = 0.22;
+  jawR.add(mandR, toothR);
+  body.add(jawL, jawR);
+
+  // Dorsal chitin spine ridge running along carapace centerline
+  const spineCount = isPraet ? 4 : 3;
+  for (let s = 0; s < spineCount; s++) {
+    const spine = new THREE.Mesh(cache.spineGeo, isGuard ? cache.guardTrimMat : baseShellMat);
+    const sc = isBoss ? 1.38 : isPraet ? 1.18 : 0.92;
+    spine.scale.set(sc, sc * (1 - s * 0.12), sc);
+    spine.position.set(0, 0.84 - s * 0.05, 0.32 - s * 0.28);
+    spine.rotation.x = -0.22;
+    body.add(spine);
+    if (!isGuard) shellSwapMeshes.push(spine);
+  }
 
   let glowSac: THREE.Mesh | undefined;
-  let shieldCrest: THREE.Mesh | undefined;
+  let shieldCrest: THREE.Group | undefined;
 
   if (isPraet) {
+    // Signature Praetorian / Dreadnought bulbous glowing weakspot abdomen
     glowSac = new THREE.Mesh(cache.sacGeo, isBoss ? cache.bossSacMat : cache.sacMat);
-    glowSac.position.set(0, 0.68, -0.58);
-    glowSac.scale.set(1.15, 0.85, 1.2);
+    glowSac.position.set(0, 0.66, -0.70);
+    glowSac.scale.set(1.20, 0.94, 1.30);
     body.add(glowSac);
+
+    // Symmetrical armored dorsal rib cage arching over glowing sac
+    const ribR = new THREE.Mesh(cache.sacRibGeo, baseShellMat);
+    ribR.position.set(0, 0.68, -0.44);
+    const ribL = new THREE.Mesh(cache.sacRibLeftGeo, baseShellMat);
+    ribL.position.set(0, 0.68, -0.44);
+    body.add(ribR, ribL);
+    shellSwapMeshes.push(ribR, ribL);
+
     if (isBoss) {
-      const hornL = new THREE.Mesh(cache.hornGeo, baseUnderMat);
-      hornL.position.set(-0.32, 0.98, 0.48);
-      hornL.rotation.set(0.4, 0, 0.35);
-      const hornR = new THREE.Mesh(cache.hornGeo, baseUnderMat);
-      hornR.position.set(0.32, 0.98, 0.48);
-      hornR.rotation.set(0.4, 0, -0.35);
+      // Dreadnought symmetrical forward-swept brow horns + spiky shoulder plates
+      const hornR = new THREE.Mesh(cache.hornGeo, baseBoneMat);
+      hornR.position.set(0.28, 0.80, 0.54);
+      hornR.rotation.set(0.16, -0.14, -0.26);
+      const hornL = new THREE.Mesh(cache.hornLeftGeo, baseBoneMat);
+      hornL.position.set(-0.28, 0.80, 0.54);
+      hornL.rotation.set(0.16, 0.14, 0.26);
       body.add(hornL, hornR);
+
+      for (const side of [-1, 1]) {
+        const shoulderArmor = new THREE.Mesh(cache.guardShieldGeo, baseShellMat);
+        shoulderArmor.scale.set(0.95, 0.85, 0.95);
+        shoulderArmor.position.set(side * 0.60, 0.84, 0.18);
+        shoulderArmor.rotation.set(0.4, side * 0.5, side * -0.55);
+        body.add(shoulderArmor);
+        shellSwapMeshes.push(shoulderArmor);
+      }
     }
   } else if (isGuard) {
-    shieldCrest = new THREE.Mesh(cache.crestGeo, cache.crestMat);
-    shieldCrest.position.set(0, 0.72, 0.68);
-    shieldCrest.rotation.x = -0.35;
+    // Signature Glyphid Grunt Guard twin armored front riot-shield forearms
+    shieldCrest = new THREE.Group();
+    for (const side of [-1, 1]) {
+      const armPlate = new THREE.Mesh(cache.guardShieldGeo, cache.guardTrimMat);
+      armPlate.position.set(side * 0.44, 0.52, 0.60);
+      armPlate.rotation.set(-0.22, side * -0.48, side * 0.18);
+      shieldCrest.add(armPlate);
+
+      const crestSpike = new THREE.Mesh(cache.spineGeo, baseBoneMat);
+      crestSpike.scale.set(1.1, 1.15, 1.1);
+      crestSpike.position.set(side * 0.28, 0.78, 0.56);
+      crestSpike.rotation.set(0.3, side * -0.3, side * -0.25);
+      shieldCrest.add(crestSpike);
+    }
     body.add(shieldCrest);
   }
 
-  // Dorsal armored chitin spine ridges for sharper 3D silhouette under headlamp
-  for (let s = 0; s < 3; s++) {
-    const spine = new THREE.Mesh(cache.fangGeo, baseShellMat);
-    spine.scale.set(0.75, 0.85 + s * 0.14, 0.9);
-    spine.position.set(0, 0.82 - s * 0.05, 0.36 - s * 0.24);
-    spine.rotation.set(-0.65, 0, 0);
-    body.add(spine);
-  }
-
+  // High-kneed chunky angular DRG arachnid legs (4 pairs on Grunt/Praet/Boss, 3 walking pairs behind Guard shield arms)
   const legs: THREE.Object3D[] = [];
+  const legZOffsets = isGuard ? [0.16, -0.16, -0.46] : [0.36, 0.10, -0.18, -0.46];
+  const legFanAngles = isGuard ? [0.32, -0.05, -0.46] : [0.58, 0.20, -0.16, -0.52];
+
   for (const side of [-1, 1]) {
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < legZOffsets.length; i++) {
       const pivot = new THREE.Group();
-      pivot.position.set(side * 0.34, 0.48, 0.28 - i * 0.34);
-      const legMesh = new THREE.Mesh(cache.legGeo, baseShellMat);
-      if (side < 0) legMesh.scale.x = -1;
-      legMesh.rotation.y = (i - 1) * side * 0.26;
-      pivot.add(legMesh);
+      pivot.position.set(side * 0.36, 0.56, legZOffsets[i]);
+
+      const fan = new THREE.Group();
+      fan.rotation.y = side < 0 ? Math.PI - legFanAngles[i] : legFanAngles[i];
+      pivot.add(fan);
+
+      const femur = new THREE.Mesh(cache.femurGeo, baseShellMat);
+      const tibia = new THREE.Mesh(cache.tibiaGeo, baseShellMat);
+      if (isPraet) {
+        femur.scale.set(1.08, 1.12, 1.25);
+        tibia.scale.set(1.08, 1.0, 1.22);
+      }
+      fan.add(femur, tibia);
+      shellSwapMeshes.push(femur, tibia);
+
       legs.push(pivot);
       body.add(pivot);
     }
@@ -881,15 +1146,20 @@ export function createEnemyModelPooled(
       next === 'flash' ? cache.flashMat : next === 'chill' ? cache.chillMat : next === 'burn' ? cache.burnMat : baseShellMat;
     const targetUnder =
       next === 'flash' ? cache.flashMat : next === 'chill' ? cache.chillMat : next === 'burn' ? cache.burnMat : baseUnderMat;
-    shellMesh.material = targetShell;
-    headMesh.material = targetShell;
-    abdomenMesh.material = targetUnder;
+    for (let i = 0; i < shellSwapMeshes.length; i++) {
+      shellSwapMeshes[i].material = targetShell;
+    }
+    for (let i = 0; i < underSwapMeshes.length; i++) {
+      underSwapMeshes[i].material = targetUnder;
+    }
   };
 
   return {
     group,
     body,
     legs,
+    jawL,
+    jawR,
     glowSac,
     shieldCrest,
     telegraphRing,
@@ -897,6 +1167,7 @@ export function createEnemyModelPooled(
     shellMesh,
     abdomenMesh,
     headMesh,
+    tintMeshes: shellSwapMeshes,
     baseScale,
     setTintState,
   };

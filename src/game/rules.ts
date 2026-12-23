@@ -307,3 +307,169 @@ export function computeWaveSchedule(elapsedSec: number): WaveScheduleInfo {
   };
 }
 
+export interface AimAssistCandidate {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface AimAssistSteerResult {
+  hasTarget: boolean;
+  yawDelta: number;
+  pitchDelta: number;
+}
+
+/**
+ * Pure FPP aim-assist camera magnetism toward the closest enemy inside the frontal reticle cone.
+ */
+export function computeAimAssistSteer(params: {
+  enabled: boolean;
+  strength: number;
+  dt: number;
+  eyeX: number;
+  eyeY: number;
+  eyeZ: number;
+  yaw: number;
+  pitch: number;
+  candidates: AimAssistCandidate[];
+  maxRange?: number;
+  minConeDot?: number;
+}): AimAssistSteerResult {
+  const {
+    enabled,
+    strength,
+    dt,
+    eyeX,
+    eyeY,
+    eyeZ,
+    yaw,
+    pitch,
+    candidates,
+    maxRange = 28,
+    minConeDot = 0.91,
+  } = params;
+
+  if (!enabled || strength <= 0 || dt <= 0 || candidates.length === 0) {
+    return { hasTarget: false, yawDelta: 0, pitchDelta: 0 };
+  }
+
+  const cosPitch = Math.cos(pitch);
+  const fwdX = -Math.sin(yaw) * cosPitch;
+  const fwdY = Math.sin(pitch);
+  const fwdZ = -Math.cos(yaw) * cosPitch;
+
+  let bestScore = -1;
+  let bestTarget: AimAssistCandidate | null = null;
+
+  for (const c of candidates) {
+    const dx = c.x - eyeX;
+    const dy = c.y - eyeY;
+    const dz = c.z - eyeZ;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.5 || dist > maxRange) continue;
+    const dot = (dx * fwdX + dy * fwdY + dz * fwdZ) / dist;
+    if (dot < minConeDot) continue;
+    const score = dot - (dist / maxRange) * 0.04;
+    if (score > bestScore) {
+      bestScore = score;
+      bestTarget = c;
+    }
+  }
+
+  if (!bestTarget) {
+    return { hasTarget: false, yawDelta: 0, pitchDelta: 0 };
+  }
+
+  const dx = bestTarget.x - eyeX;
+  const dy = bestTarget.y - eyeY;
+  const dz = bestTarget.z - eyeZ;
+  const horiz = Math.hypot(dx, dz) || 0.0001;
+
+  // Engine yaw convention: forward = (-sin(yaw), -cos(yaw)) => targetYaw = atan2(-dx, -dz)
+  const targetYaw = Math.atan2(-dx, -dz);
+  let diffYaw = targetYaw - yaw;
+  while (diffYaw > Math.PI) diffYaw -= Math.PI * 2;
+  while (diffYaw < -Math.PI) diffYaw += Math.PI * 2;
+
+  const targetPitch = Math.max(-0.54, Math.min(0.7, Math.atan2(dy, horiz)));
+  const diffPitch = targetPitch - pitch;
+
+  const clampStrength = Math.max(0.1, Math.min(1, strength));
+  const followFactor = Math.min(1, dt * (2.6 + clampStrength * 4.8));
+  const maxStep = dt * (1.1 + clampStrength * 1.4);
+
+  return {
+    hasTarget: true,
+    yawDelta: Math.max(-maxStep, Math.min(maxStep, diffYaw * followFactor)),
+    pitchDelta: Math.max(-maxStep * 0.7, Math.min(maxStep * 0.7, diffPitch * followFactor * 0.85)),
+  };
+}
+
+/**
+ * Pure bullet magnetism: bends an FPP shot slightly toward an enemy inside a tight crosshair cone.
+ */
+export function computeBulletMagnetismDir(params: {
+  enabled: boolean;
+  strength: number;
+  eyeX: number;
+  eyeY: number;
+  eyeZ: number;
+  dirX: number;
+  dirY: number;
+  dirZ: number;
+  candidates: AimAssistCandidate[];
+  maxRange?: number;
+  minConeDot?: number;
+}): { x: number; y: number; z: number } {
+  const {
+    enabled,
+    strength,
+    eyeX,
+    eyeY,
+    eyeZ,
+    dirX,
+    dirY,
+    dirZ,
+    candidates,
+    maxRange = 28,
+    minConeDot = 0.94,
+  } = params;
+
+  const baseLen = Math.hypot(dirX, dirY, dirZ) || 1;
+  const bx = dirX / baseLen;
+  const by = dirY / baseLen;
+  const bz = dirZ / baseLen;
+
+  if (!enabled || strength <= 0 || candidates.length === 0) {
+    return { x: bx, y: by, z: bz };
+  }
+
+  let bestDot = minConeDot;
+  let bestVec: { x: number; y: number; z: number } | null = null;
+
+  for (const c of candidates) {
+    const dx = c.x - eyeX;
+    const dy = c.y - eyeY;
+    const dz = c.z - eyeZ;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.5 || dist > maxRange) continue;
+    const nx = dx / dist;
+    const ny = dy / dist;
+    const nz = dz / dist;
+    const dot = nx * bx + ny * by + nz * bz;
+    if (dot >= bestDot) {
+      bestDot = dot;
+      bestVec = { x: nx, y: ny, z: nz };
+    }
+  }
+
+  if (!bestVec) return { x: bx, y: by, z: bz };
+  const blend = Math.max(0.15, Math.min(0.9, strength * 0.85));
+  const rx = bx * (1 - blend) + bestVec.x * blend;
+  const ry = by * (1 - blend) + bestVec.y * blend;
+  const rz = bz * (1 - blend) + bestVec.z * blend;
+  const rLen = Math.hypot(rx, ry, rz) || 1;
+  return { x: rx / rLen, y: ry / rLen, z: rz / rLen };
+}
+
+

@@ -1,4 +1,23 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  abs,
+  clamp,
+  color,
+  dot,
+  exp,
+  float,
+  floor,
+  fract,
+  max,
+  mix,
+  positionLocal,
+  pow,
+  select,
+  sin,
+  smoothstep,
+  vec2,
+  vec3,
+} from 'three/tsl';
 import type { BiomeDef } from './types';
 
 function noise3(x: number, y: number, z: number, seed: number): number {
@@ -118,7 +137,7 @@ export function createOutdoorTerrainGeometry(
   return geo;
 }
 
-/** Sunlit outdoor sky dome shader with atmospheric scattering, golden solar disc, and cumulus cloud streaks */
+/** Sunlit outdoor sky dome shader (TSL NodeMaterial — WebGPU WGSL + WebGL2 compatible) */
 export function createOutdoorSkyDome(biomeId: BiomeDef['id']): THREE.Mesh {
   const palette =
     biomeId === 'glacial'
@@ -129,85 +148,63 @@ export function createOutdoorSkyDome(biomeId: BiomeDef['id']): THREE.Mesh {
           ? { zenith: 0x5c756b, horizon: 0xc9d4b4, ground: 0x5f644d, sun: 0xfff1c2, cloud: 0xd5dac8 }
           : { zenith: 0x548bbd, horizon: 0xdde7ec, ground: 0x697055, sun: 0xfff2cf, cloud: 0xeaf0f2 };
 
-  const sunDir = new THREE.Vector3(0.46, 0.34, -0.82).normalize();
-  const mat = new THREE.ShaderMaterial({
-    uniforms: {
-      uZenith: { value: new THREE.Color(palette.zenith) },
-      uHorizon: { value: new THREE.Color(palette.horizon) },
-      uGround: { value: new THREE.Color(palette.ground) },
-      uSunColor: { value: new THREE.Color(palette.sun) },
-      uCloudColor: { value: new THREE.Color(palette.cloud) },
-      uSunDir: { value: sunDir },
-    },
-    vertexShader: `
-      varying vec3 vWorldDir;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldDir = normalize(position);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uZenith;
-      uniform vec3 uHorizon;
-      uniform vec3 uGround;
-      uniform vec3 uSunColor;
-      uniform vec3 uCloudColor;
-      uniform vec3 uSunDir;
-      varying vec3 vWorldDir;
+  const sunDirVec = new THREE.Vector3(0.46, 0.34, -0.82).normalize();
+  const uZenith = color(palette.zenith);
+  const uHorizon = color(palette.horizon);
+  const uGround = color(palette.ground);
+  const uSunColor = color(palette.sun);
+  const uCloudColor = color(palette.cloud);
+  const uSunDir = vec3(sunDirVec.x, sunDirVec.y, sunDirVec.z);
 
-      float hash(vec2 p) {
-        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-      }
-      float vnoise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        float a = hash(i);
-        float b = hash(i + vec2(1.0, 0.0));
-        float c = hash(i + vec2(0.0, 1.0));
-        float d = hash(i + vec2(1.0, 1.0));
-        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-      }
-      float fbm(vec2 p) {
-        float v = 0.0;
-        float a = 0.5;
-        for (int i = 0; i < 4; i++) {
-          v += a * vnoise(p);
-          p *= 2.05;
-          a *= 0.5;
-        }
-        return v;
-      }
+  const hash2 = (p: THREE.Node<'vec2'>) =>
+    fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453123));
 
-      void main() {
-        vec3 dir = normalize(vWorldDir);
-        float h = dir.y;
-        vec3 sky = h >= 0.0
-          ? mix(uHorizon, uZenith, pow(clamp(h, 0.0, 1.0), 0.58))
-          : mix(uHorizon, uGround, pow(clamp(-h * 2.4, 0.0, 1.0), 0.8));
+  const vnoise = (p: THREE.Node<'vec2'>) => {
+    const i = floor(p);
+    const f = fract(p);
+    const u = f.mul(f).mul(float(3.0).sub(f.mul(2.0)));
+    const a = hash2(i);
+    const b = hash2(i.add(vec2(1.0, 0.0)));
+    const c = hash2(i.add(vec2(0.0, 1.0)));
+    const d = hash2(i.add(vec2(1.0, 1.0)));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  };
 
-        if (h > 0.02) {
-          vec2 cuv = dir.xz / (h + 0.24) * 1.4;
-          float c = fbm(cuv + vec2(1.7, -0.8));
-          float cloudMask = smoothstep(0.45, 0.78, c) * smoothstep(0.02, 0.18, h) * smoothstep(0.95, 0.35, h);
-          float cLit = 0.72 + 0.28 * max(0.0, dot(dir, uSunDir));
-          sky = mix(sky, uCloudColor * cLit, cloudMask * 0.62);
-        }
+  const dir = positionLocal.normalize();
+  const h = dir.y;
+  const skyUpper = mix(uHorizon, uZenith, pow(clamp(h, 0.0, 1.0), 0.58));
+  const skyLower = mix(uHorizon, uGround, pow(clamp(h.negate().mul(2.4), 0.0, 1.0), 0.8));
+  const baseSky = select(h.greaterThanEqual(0.0), skyUpper, skyLower);
 
-        float sunAmt = max(dot(dir, uSunDir), 0.0);
-        sky += uSunColor * pow(sunAmt, 14.0) * 0.42;
-        sky += uSunColor * pow(sunAmt, 240.0) * 1.4;
-        float horizonGlow = exp(-abs(h) * 6.5) * (0.24 + 0.22 * pow(sunAmt, 2.0));
-        sky = mix(sky, uSunColor * 0.92, clamp(horizonGlow * 0.3, 0.0, 0.38));
+  // 4-octave FBM cumulus clouds above horizon
+  const cuv = dir.xz.div(max(h, 0.001).add(0.24)).mul(1.4).add(vec2(1.7, -0.8));
+  const cNoise = vnoise(cuv)
+    .mul(0.5)
+    .add(vnoise(cuv.mul(2.05)).mul(0.25))
+    .add(vnoise(cuv.mul(4.2025)).mul(0.125))
+    .add(vnoise(cuv.mul(8.6151)).mul(0.0625));
+  const cloudMask = smoothstep(0.45, 0.78, cNoise)
+    .mul(smoothstep(0.02, 0.18, h))
+    .mul(smoothstep(0.95, 0.35, h));
+  const sunAmt = max(dot(dir, uSunDir), 0.0);
+  const cLit = float(0.72).add(sunAmt.mul(0.28));
+  const skyWithClouds = mix(baseSky, uCloudColor.mul(cLit), cloudMask.mul(0.62));
 
-        gl_FragColor = vec4(sky, 1.0);
-      }
-    `,
+  const sunHalo = uSunColor.mul(pow(sunAmt, 14.0)).mul(0.42);
+  const sunDisc = uSunColor.mul(pow(sunAmt, 240.0)).mul(1.4);
+  const horizonGlow = exp(abs(h).negate().mul(6.5)).mul(float(0.24).add(pow(sunAmt, 2.0).mul(0.22)));
+  const finalSky = mix(
+    skyWithClouds.add(sunHalo).add(sunDisc),
+    uSunColor.mul(0.92),
+    clamp(horizonGlow.mul(0.3), 0.0, 0.38),
+  );
+
+  const mat = new THREE.MeshBasicNodeMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
   });
+  mat.colorNode = finalSky;
 
   const dome = new THREE.Mesh(new THREE.SphereGeometry(220, 28, 18), mat);
   dome.renderOrder = -10;
@@ -216,9 +213,9 @@ export function createOutdoorSkyDome(biomeId: BiomeDef['id']): THREE.Mesh {
 
 /** Bright sunlit outdoor HDR environment map for crisp metallic gunmetal, rails & holographic glass */
 export function createOutdoorEnvMap(
-  renderer: THREE.WebGLRenderer,
+  renderer: THREE.WebGPURenderer,
   biomeId: BiomeDef['id'],
-): THREE.WebGLRenderTarget {
+): THREE.CubeRenderTarget {
   const envScene = new THREE.Scene();
   const topHex =
     biomeId === 'glacial' ? 0x7cb8e6 : biomeId === 'magma' ? 0x7d5d52 : biomeId === 'radioactive' ? 0x7fa089 : 0x6ea6d8;

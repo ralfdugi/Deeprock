@@ -4,6 +4,8 @@ import { WEAPONS_DB } from './data';
 import {
   applyXpGain,
   calculateEnemyStatsForTime,
+  computeAimAssistSteer,
+  computeBulletMagnetismDir,
   computeElementalReaction,
   computeWaveSchedule,
   detectBoscoSynergy,
@@ -151,4 +153,51 @@ test('computeWaveSchedule triggers swarm on wave 2 and boss on wave 3', () => {
   assert.equal(w3Boss.wave, 3);
   assert.equal(w3Boss.eventKind, 'boss');
   assert.equal(w3Boss.shouldSpawnBoss, true);
+});
+
+test('computeAimAssistSteer pulls crosshair toward enemy in frontal cone and respects disabled flag', () => {
+  // Looking straight along -Z (yaw = 0); enemy slightly to the left (-X, -Z)
+  const res = computeAimAssistSteer({
+    enabled: true,
+    strength: 0.8,
+    dt: 0.05,
+    eyeX: 0,
+    eyeY: 1.6,
+    eyeZ: 0,
+    yaw: 0,
+    pitch: 0,
+    candidates: [{ x: -2.2, y: 1.2, z: -14 }],
+  });
+  assert.equal(res.hasTarget, true);
+  assert.ok(res.yawDelta > 0); // positive yaw turns toward -X
+
+  const disabled = computeAimAssistSteer({
+    enabled: false,
+    strength: 1,
+    dt: 0.05,
+    eyeX: 0,
+    eyeY: 1.6,
+    eyeZ: 0,
+    yaw: 0,
+    pitch: 0,
+    candidates: [{ x: -2.2, y: 1.2, z: -14 }],
+  });
+  assert.equal(disabled.hasTarget, false);
+  assert.equal(disabled.yawDelta, 0);
+});
+
+test('computeBulletMagnetismDir nudges shots toward target inside crosshair cone', () => {
+  const bent = computeBulletMagnetismDir({
+    enabled: true,
+    strength: 0.8,
+    eyeX: 0,
+    eyeY: 1.6,
+    eyeZ: 0,
+    dirX: 0,
+    dirY: 0,
+    dirZ: -1,
+    candidates: [{ x: 1.5, y: 1.6, z: -16 }],
+  });
+  assert.ok(bent.x > 0.02);
+  assert.ok(Math.abs(Math.hypot(bent.x, bent.y, bent.z) - 1) < 1e-6);
 });

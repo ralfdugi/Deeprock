@@ -42,6 +42,8 @@ export type TouchAnalogMode = 'auto' | 'always' | 'never';
 
 export type ShadowMapSize = 512 | 1024 | 2048;
 
+export type RenderBackendMode = 'auto' | 'webgl';
+
 export type WaveEventKind = 'normal' | 'swarm' | 'phalanx' | 'boss';
 
 export interface ShopOfferDef {
@@ -187,11 +189,45 @@ export interface GameSettings {
   fogMultiplier: number;
   maxEnemies: number;
   postFx: boolean;
+  renderBackend: RenderBackendMode;
+  fov: number;
+  aimSensitivity: number;
+  aimAssist: boolean;
+  aimAssistStrength: number;
+  autoFire: boolean;
+  invertY: boolean;
+  dynamicTouchStick: boolean;
+  showCrosshair: boolean;
+  cameraBob: boolean;
+  hudLayout: HudLayoutMap;
   volMaster: number;
   volMusic: number;
   volWeapons: number;
   volMonsters: number;
 }
+
+export type HudElementId =
+  | 'fire'
+  | 'dash'
+  | 'flare'
+  | 'minimap'
+  | 'joystick'
+  | 'vitals'
+  | 'weapons'
+  | 'ads'
+  | 'shopBtn'
+  | 'turn180';
+
+export interface HudElementConfig {
+  id: HudElementId;
+  x: number;
+  y: number;
+  scale: number;
+  opacity: number;
+  visible: boolean;
+}
+
+export type HudLayoutMap = Record<HudElementId, HudElementConfig>;
 
 export interface RunSnapshot {
   runId: number;

@@ -4,6 +4,8 @@ import type {
   DwarfClassId,
   ElementType,
   GameSettings,
+  HudElementId,
+  HudLayoutMap,
   Obstacle,
   PerkDef,
   WeaponDef,
@@ -265,11 +267,84 @@ export const DEFAULT_SETTINGS: GameSettings = {
   fogMultiplier: 1.0,
   maxEnemies: 48,
   postFx: false,
+  renderBackend: 'auto',
+  fov: 74,
+  aimSensitivity: 1.0,
+  aimAssist: true,
+  aimAssistStrength: 0.7,
+  autoFire: true,
+  invertY: false,
+  dynamicTouchStick: true,
+  showCrosshair: true,
+  cameraBob: true,
+  hudLayout: {
+    fire: { id: 'fire', x: 94, y: 62, scale: 1.0, opacity: 0.92, visible: true },
+    dash: { id: 'dash', x: 95, y: 84, scale: 1.0, opacity: 0.95, visible: true },
+    flare: { id: 'flare', x: 18, y: 94, scale: 1.0, opacity: 0.95, visible: true },
+    minimap: { id: 'minimap', x: 4, y: 92, scale: 1.0, opacity: 0.95, visible: true },
+    joystick: { id: 'joystick', x: 6, y: 84, scale: 1.0, opacity: 0.85, visible: true },
+    vitals: { id: 'vitals', x: 3, y: 5, scale: 1.0, opacity: 0.95, visible: true },
+    weapons: { id: 'weapons', x: 97, y: 20, scale: 1.0, opacity: 0.95, visible: true },
+    ads: { id: 'ads', x: 82, y: 58, scale: 1.0, opacity: 0.9, visible: false },
+    shopBtn: { id: 'shopBtn', x: 80, y: 82, scale: 0.95, opacity: 0.92, visible: false },
+    turn180: { id: 'turn180', x: 72, y: 74, scale: 0.95, opacity: 0.9, visible: false },
+  },
   volMaster: 0.75,
   volMusic: 0.4,
   volWeapons: 0.85,
   volMonsters: 0.7,
 };
+
+export const DEFAULT_HUD_LAYOUT: HudLayoutMap = DEFAULT_SETTINGS.hudLayout;
+
+export const HUD_ELEMENT_META: Record<
+  HudElementId,
+  { label: string; short: string; kind: 'core' | 'extra'; desc: string }
+> = {
+  fire: { label: 'Przycisk Strzału', short: 'STRZAŁ', kind: 'core', desc: 'Główny przycisk ognia i celowania' },
+  dash: { label: 'Przycisk Skoku [Space]', short: 'SKOK', kind: 'core', desc: 'Heroiczny skok taktyczny / unik' },
+  flare: { label: 'Flara [F]', short: 'FLARA', kind: 'core', desc: 'Rzut flary rozświetlającej' },
+  minimap: { label: 'Radar / Minimapa', short: 'RADAR', kind: 'core', desc: 'Podgląd wrogów i złóż rudy' },
+  joystick: { label: 'Lewy Analog Chodzenia', short: 'ANALOG', kind: 'core', desc: 'Pozycja, rozmiar i widoczność analoga' },
+  vitals: { label: 'Pancerz HP, XP i Ruda', short: 'HP / XP', kind: 'core', desc: 'Lewy panel życia, poziomu i surowców' },
+  weapons: { label: 'Lista Broni', short: 'BRONIE', kind: 'core', desc: 'Aktywny arsenał i żywioły' },
+  ads: { label: 'Przybliżenie (ADS Scope)', short: 'ADS ZOOM', kind: 'extra', desc: 'Dodatkowy przycisk celowania z zoomem kolimatora' },
+  shopBtn: { label: 'Kapsuła Nitry (Szybki Sklep)', short: 'KAPSUŁA', kind: 'extra', desc: 'Dotykowy skrót do sklepu za 40 Nitry' },
+  turn180: { label: 'Szybki Obrót 180°', short: 'OBRÓT 180°', kind: 'extra', desc: 'Błyskawiczny zwrot za plecy (jak w CoD Mobile)' },
+};
+
+export const HUD_LAYOUT_PRESETS: Array<{ id: string; name: string; layout: HudLayoutMap }> = [
+  {
+    id: 'standard',
+    name: 'Standard (2 palce)',
+    layout: DEFAULT_HUD_LAYOUT,
+  },
+  {
+    id: 'claw',
+    name: 'Claw (3-4 palce CoD)',
+    layout: {
+      ...DEFAULT_HUD_LAYOUT,
+      fire: { id: 'fire', x: 14, y: 27, scale: 1.15, opacity: 0.92, visible: true },
+      ads: { id: 'ads', x: 88, y: 56, scale: 1.1, opacity: 0.92, visible: true },
+      turn180: { id: 'turn180', x: 78, y: 74, scale: 0.95, opacity: 0.9, visible: true },
+      dash: { id: 'dash', x: 94, y: 81, scale: 1.05, opacity: 0.95, visible: true },
+    },
+  },
+  {
+    id: 'minimal',
+    name: 'Minimalistyczny',
+    layout: {
+      ...DEFAULT_HUD_LAYOUT,
+      fire: { id: 'fire', x: 94, y: 65, scale: 0.85, opacity: 0.65, visible: true },
+      dash: { id: 'dash', x: 94, y: 84, scale: 0.85, opacity: 0.65, visible: true },
+      flare: { id: 'flare', x: 18, y: 94, scale: 0.85, opacity: 0.6, visible: true },
+      minimap: { id: 'minimap', x: 4, y: 92, scale: 0.85, opacity: 0.7, visible: true },
+      joystick: { id: 'joystick', x: 6, y: 84, scale: 0.9, opacity: 0.55, visible: true },
+      vitals: { id: 'vitals', x: 3, y: 5, scale: 0.88, opacity: 0.75, visible: true },
+      weapons: { id: 'weapons', x: 97, y: 20, scale: 0.85, opacity: 0.68, visible: false },
+    },
+  },
+];
 
 export function createArenaObstacles(): Obstacle[] {
   const obstacles: Obstacle[] = [];
