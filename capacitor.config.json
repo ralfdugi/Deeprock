@@ -1,0 +1,12 @@
+{
+  "appId": "com.deeprock.survivor3d",
+  "appName": "Deep Rock Survivor 3D",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0b0a10",
+    "allowMixedContent": false
+  }
+}
