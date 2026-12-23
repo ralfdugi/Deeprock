@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WEAPONS_DB } from './data';
+import { sanitizeHudLayout, sanitizeStoredSettings } from './storage';
+import { DEFAULT_HUD_LAYOUT, DEFAULT_SETTINGS, WEAPONS_DB } from './data';
 import {
   applyXpGain,
   calculateEnemyStatsForTime,
@@ -153,9 +154,14 @@ test('computeWaveSchedule triggers swarm on wave 2 and boss on wave 3', () => {
   assert.equal(w3Boss.wave, 3);
   assert.equal(w3Boss.eventKind, 'boss');
   assert.equal(w3Boss.shouldSpawnBoss, true);
+
+  const w4Phalanx = computeWaveSchedule(28 * 3 + 20);
+  assert.equal(w4Phalanx.wave, 4);
+  assert.equal(w4Phalanx.eventKind, 'phalanx');
+  assert.equal(w4Phalanx.shouldSpawnBoss, false);
 });
 
-test('computeAimAssistSteer pulls crosshair toward enemy in frontal cone and respects disabled flag', () => {
+test('computeAimAssistSteer pulls crosshair toward enemy in frontal cone and rejects enemies behind player', () => {
   // Looking straight along -Z (yaw = 0); enemy slightly to the left (-X, -Z)
   const res = computeAimAssistSteer({
     enabled: true,
@@ -170,6 +176,20 @@ test('computeAimAssistSteer pulls crosshair toward enemy in frontal cone and res
   });
   assert.equal(res.hasTarget, true);
   assert.ok(res.yawDelta > 0); // positive yaw turns toward -X
+
+  const behind = computeAimAssistSteer({
+    enabled: true,
+    strength: 1,
+    dt: 0.05,
+    eyeX: 0,
+    eyeY: 1.6,
+    eyeZ: 0,
+    yaw: 0,
+    pitch: 0,
+    candidates: [{ x: 0, y: 1.6, z: 12 }],
+  });
+  assert.equal(behind.hasTarget, false);
+  assert.equal(behind.yawDelta, 0);
 
   const disabled = computeAimAssistSteer({
     enabled: false,
@@ -200,4 +220,37 @@ test('computeBulletMagnetismDir nudges shots toward target inside crosshair cone
   });
   assert.ok(bent.x > 0.02);
   assert.ok(Math.abs(Math.hypot(bent.x, bent.y, bent.z) - 1) < 1e-6);
+});
+
+test('sanitizeHudLayout and sanitizeStoredSettings clamp NaN, Infinity, and out-of-range inputs safely', () => {
+  const layout = sanitizeHudLayout({
+    fire: {
+      id: 'fire',
+      x: Number.NaN,
+      y: 250,
+      scale: Number.POSITIVE_INFINITY,
+      opacity: -3,
+      visible: false,
+    },
+  });
+  assert.equal(layout.fire.x, DEFAULT_HUD_LAYOUT.fire.x);
+  assert.equal(layout.fire.y, 95);
+  assert.equal(layout.fire.scale, DEFAULT_HUD_LAYOUT.fire.scale);
+  assert.equal(layout.fire.opacity, 0.1);
+  assert.equal(layout.fire.visible, false);
+  assert.equal(Number.isFinite(layout.dash.x), true);
+
+  const settings = sanitizeStoredSettings({
+    fov: Number.NaN,
+    aimSensitivity: 99,
+    targetFps: 999,
+    shadowMapSize: 4096 as never,
+    renderBackend: 'invalid' as never,
+    hudLayout: layout,
+  });
+  assert.equal(settings.fov, DEFAULT_SETTINGS.fov);
+  assert.equal(settings.aimSensitivity, 2.5);
+  assert.equal(settings.targetFps, DEFAULT_SETTINGS.targetFps);
+  assert.equal(settings.shadowMapSize, DEFAULT_SETTINGS.shadowMapSize);
+  assert.equal(settings.renderBackend, 'auto');
 });

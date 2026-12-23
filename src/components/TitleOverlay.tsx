@@ -117,7 +117,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               </button>
               <PWAInstallButton />
             </div>
-            <div className="mt-2.5 inline-flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1 rounded-md bg-black/50 backdrop-blur-sm text-xs font-semibold text-stone-100 tracking-wide">
+            <div className="mt-2.5 inline-flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1 rounded-md bg-[#0d0c12]/88 border border-white/10 text-xs font-semibold text-stone-100 tracking-wide">
               <span style={{ color: currentClass.cssColor }}>{currentClass.shortName}</span>
               <span className="text-stone-400">·</span>
               <span style={{ color: currentBiome.accentCss }}>{currentBiome.name}</span>

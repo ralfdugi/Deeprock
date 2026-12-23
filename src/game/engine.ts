@@ -57,6 +57,7 @@ import {
   getWeaponUpgradeText,
   resolveObstacleCollision,
   snapTo8Directions,
+  type AimAssistCandidate,
 } from './rules';
 import {
   getBestScoreFromSaves,
@@ -218,6 +219,32 @@ interface EngineCallbacks {
 const _v3 = new THREE.Vector3();
 const _v3b = new THREE.Vector3();
 const _projV = new THREE.Vector3();
+const _aimDir = new THREE.Vector3();
+const _lookDir = new THREE.Vector3();
+const _assistCandidates: AimAssistCandidate[] = [];
+const _assistPool: AimAssistCandidate[] = [];
+
+function collectAssistCandidates(
+  enemies: ReadonlyArray<{ state: string; x: number; z: number; isBoss: boolean }>,
+): AimAssistCandidate[] {
+  _assistCandidates.length = 0;
+  let poolIdx = 0;
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    if (e.state === 'ko') continue;
+    let slot = _assistPool[poolIdx];
+    if (!slot) {
+      slot = { x: 0, y: 0, z: 0 };
+      _assistPool[poolIdx] = slot;
+    }
+    slot.x = e.x;
+    slot.y = getOutdoorTerrainHeight(e.x, e.z, ARENA_RADIUS) + (e.isBoss ? 1.55 : 0.85);
+    slot.z = e.z;
+    _assistCandidates.push(slot);
+    poolIdx++;
+  }
+  return _assistCandidates;
+}
 
 function detectSoftwareGl(): boolean {
   try {
@@ -2198,16 +2225,7 @@ export class DeepRockEngine {
 
     if (isFpp) {
       const eyeY = groundY + 1.64;
-      const aimDir = new THREE.Vector3();
-      this.camera.getWorldDirection(aimDir);
-
-      const assistCandidates = this.enemies
-        .filter(e => e.state !== 'ko')
-        .map(e => ({
-          x: e.x,
-          y: getOutdoorTerrainHeight(e.x, e.z, ARENA_RADIUS) + (e.isBoss ? 1.55 : 0.85),
-          z: e.z,
-        }));
+      this.camera.getWorldDirection(_aimDir);
 
       if (!manualFiring && target) {
         const targetGroundY = getOutdoorTerrainHeight(target.x, target.z, ARENA_RADIUS);
@@ -2215,10 +2233,10 @@ export class DeepRockEngine {
         const toEy = targetGroundY + (target.isBoss ? 1.55 : 0.85) - eyeY;
         const toEz = target.z - this.pz;
         const len = Math.hypot(toEx, toEy, toEz) || 1;
-        const dot = (toEx / len) * aimDir.x + (toEz / len) * aimDir.z;
+        const dot = (toEx / len) * _aimDir.x + (toEz / len) * _aimDir.z;
         const coneThreshold = this.settings.aimAssist ? 0.58 : 0.7;
         if (dot > coneThreshold) {
-          aimDir.set(toEx / len, toEy / len, toEz / len).normalize();
+          _aimDir.set(toEx / len, toEy / len, toEz / len).normalize();
         } else if (!this.pointerLocked && !this.dragLooking) {
           return;
         }
@@ -2229,18 +2247,18 @@ export class DeepRockEngine {
           eyeX: this.px,
           eyeY,
           eyeZ: this.pz,
-          dirX: aimDir.x,
-          dirY: aimDir.y,
-          dirZ: aimDir.z,
-          candidates: assistCandidates,
+          dirX: _aimDir.x,
+          dirY: _aimDir.y,
+          dirZ: _aimDir.z,
+          candidates: collectAssistCandidates(this.enemies),
           maxRange: Math.max(16, stats.range + 4),
         });
-        aimDir.set(mag.x, mag.y, mag.z);
+        _aimDir.set(mag.x, mag.y, mag.z);
       }
 
-      dirX = aimDir.x;
-      dirY = aimDir.y;
-      dirZ = aimDir.z;
+      dirX = _aimDir.x;
+      dirY = _aimDir.y;
+      dirZ = _aimDir.z;
       const rightX = Math.cos(this.fppYaw);
       const rightZ = -Math.sin(this.fppYaw);
       sx = this.px + rightX * 0.28 + dirX * 0.75;
@@ -2648,13 +2666,7 @@ export class DeepRockEngine {
             eyeZ: this.pz,
             yaw: this.fppYaw,
             pitch: this.fppPitch,
-            candidates: this.enemies
-              .filter(e => e.state !== 'ko')
-              .map(e => ({
-                x: e.x,
-                y: getOutdoorTerrainHeight(e.x, e.z, ARENA_RADIUS) + (e.isBoss ? 1.55 : 0.85),
-                z: e.z,
-              })),
+            candidates: collectAssistCandidates(this.enemies),
           });
           if (steer.hasTarget) {
             this.fppYaw += steer.yawDelta;
@@ -2787,14 +2799,13 @@ export class DeepRockEngine {
     this.playerLight.position.set(this.px, 2.2, this.pz);
     this.playerSpot.position.set(this.px, 1.65, this.pz);
     if (isFppNow) {
-      const lookDir = new THREE.Vector3();
-      this.camera.getWorldDirection(lookDir);
+      this.camera.getWorldDirection(_lookDir);
       this.playerSpot.intensity = this.settings.lights ? 46 : 0;
       this.playerSpot.distance = 36;
       this.playerSpotTarget.position.set(
-        this.px + lookDir.x * 14,
-        1.65 + lookDir.y * 14,
-        this.pz + lookDir.z * 14,
+        this.px + _lookDir.x * 14,
+        1.65 + _lookDir.y * 14,
+        this.pz + _lookDir.z * 14,
       );
     } else {
       this.playerSpot.intensity = this.settings.lights ? 28 : 0;
@@ -3548,6 +3559,11 @@ export class DeepRockEngine {
     if (open) {
       this.keys.clear();
       this.mouseDown = false;
+      this.dragLooking = false;
+      this.adsActive = false;
+      this.touchFire = false;
+      this.touchMove.x = 0;
+      this.touchMove.y = 0;
     }
   }
 
@@ -3614,6 +3630,11 @@ export class DeepRockEngine {
   private handleBlur = () => {
     this.keys.clear();
     this.mouseDown = false;
+    this.dragLooking = false;
+    this.adsActive = false;
+    this.touchFire = false;
+    this.touchMove.x = 0;
+    this.touchMove.y = 0;
   };
 
   private handleWheel = (e: WheelEvent) => {
